@@ -17,38 +17,35 @@ Select a container ─▶ right-click ─▶ JROPE ▸ Bounce Layers to Single L
 
 | File | Purpose |
 |---|---|
-| `jrope_BounceLayers.py` | The primary script. |
-| `jrope_BounceLayers_setup.py` | One-time setup: creates the capture bus + Recorder ShareSet. |
-| `jrope_BounceLayers.json` | Wwise Command Add-on (right-click menu definition). |
-| `jrope_BounceLayers_README.md` | This file. |
+| `Scripts/jrope_BounceLayers.py` | The primary script. |
+| `Scripts/jrope_BounceLayers_setup.py` | One-time setup: creates the capture bus + Recorder ShareSet. |
+| `Add-ons/Commands/jrope.json` | Wwise Command Add-on; the `jrope.bouncelayers.bounce` entry is this tool's right-click menu item. |
+| `Scripts/jrope_BounceLayers_README.md` | This file. |
 
 
 ## Requirements
 
 - **Wwise Authoring running** with WAAPI enabled: *Project → User Preferences →
   Enable Wwise Authoring API* (default port **8080**).
-- **Python 3.14** at `C:\Program Files\Python314\python.exe`.
+- **Python 3** on `PATH` as `python` (developed on 3.14).
 - `waapi-client`:
   ```
-  "C:\Program Files\Python314\python.exe" -m pip install waapi-client
+  python -m pip install waapi-client
   ```
 
 ## First-time setup
 
 1. **Enable WAAPI** (see above) and restart Wwise if you just turned it on.
 
-2. **Install the Command Add-on** — copy `jrope_BounceLayers.json`
-   and `jrope_BounceLayers.py` into a Wwise Commands folder, keeping them
-   together (the manifest uses `${CurrentCommandDirectory}` to find the script). Where you put them depends on how broadly accessible you want them to be:
-   - Project: `<YourProject>\Add-ons\Commands\`  ← recommended
-   - User: `%APPDATA%\Audiokinetic\Wwise\Add-ons\Commands\`
-   - Install-wide: `<WwiseInstall>\Authoring\Data\Add-ons\Commands\`
-
-   Then reload command add-ons (type "> Reload" in the client Search box).
+2. **Install the Command Add-on** — follow the install steps in the repo's top-level
+   README: copy `Add-ons/` and `Scripts/` into your Wwise project root, so the
+   command in `Add-ons/Commands/jrope.json` finds the script at
+   `${WwiseProjectRoot}/Scripts/jrope_BounceLayers.py`. Then reload command
+   add-ons (type "> Reload" in the client Search box) or restart Wwise.
 
 3. **Create the capture bus + Recorder ShareSet.** Easiest is the setup script. With Wwise open, run jrope_BounceLayers_setup.py. This creates the bus and shareset and wires them together.
    ```
-   "C:\Program Files\Python314\python.exe" 
+   python "<YourProject>\Scripts\jrope_BounceLayers_setup.py"
    ```
    It makes the `BounceLayers_CaptureBus` Audio Bus under the Master Audio Bus and
    the `BounceLayers_Recorder` Wwise Recorder ShareSet under Effects, then
@@ -85,8 +82,8 @@ to Single Layer**. You can also just run the main script from Python. A small di
 
 **From a terminal** (handy while validating):
 ```
-"C:\Program Files\Python314\python.exe" jrope_BounceLayers.py "{GUID}" -n 8 --dry-run
-"C:\Program Files\Python314\python.exe" jrope_BounceLayers.py --no-gui -n 6 --record-length 3
+python jrope_BounceLayers.py "{GUID}" -n 8 --dry-run
+python jrope_BounceLayers.py --no-gui -n 6 --record-length 3
 ```
 With no GUID it operates on the current Wwise selection. Everything runs inside a
 single **undo group** named "Bounce Layers", so one Ctrl+Z reverts the whole run.

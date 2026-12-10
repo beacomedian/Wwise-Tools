@@ -216,3 +216,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Reports and logs from the unused originals tools
+Scripts/jrope_unused_originals_reports/
+
+# FreeFileSync database
+sync.ffs_db

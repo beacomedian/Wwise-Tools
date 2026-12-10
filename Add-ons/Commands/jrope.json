@@ -1,0 +1,185 @@
+{
+  "version": 2,
+  "commands": [
+    {
+      "id": "jrope.emptycontainers",
+      "displayName": "Remove Sounds From Selected Structure & Children",
+      "program": "python",
+      "startMode": "MultipleSelectionSingleProcessSpaceSeparated",
+      "args": "\"${WwiseProjectRoot}/Scripts/jrope_remove_sounds_from_selected_containers.py\" ${id}",
+      "redirectOutputs": true,
+      "contextMenu": {
+        "basePath": "JROPE",
+        "enabledFor": "ActorMixer,WorkUnit,BlendContainer,RandomSequenceContainer,SwitchContainer,Folder"
+      }
+    },
+    {
+      "id": "jrope.duplicatestructureastemplate",
+      "displayName": "Duplicate Selected Structure as Empty Template",
+      "program": "python",
+      "startMode": "MultipleSelectionSingleProcessSpaceSeparated",
+      "args": "\"${WwiseProjectRoot}/Scripts/jrope_duplicate_structure_as_template.py\" ${id}",
+      "redirectOutputs": false,
+      "contextMenu": {
+        "basePath": "JROPE",
+        "enabledFor": "ActorMixer,WorkUnit,Folder,BlendContainer,RandomSequenceContainer,SwitchContainer"
+      }
+    },
+    {
+      "id": "jrope.stopevent",
+      "displayName": "Create Stop Event for Selected Event",
+      "program": "python",
+      "startMode": "MultipleSelectionSingleProcessSpaceSeparated",
+      "args": "\"${WwiseProjectRoot}/Scripts/jrope_create_stop_event.py\" ${id}",
+      "redirectOutputs": true,
+      "contextMenu": {
+        "basePath": "JROPE",
+        "visibleFor": "Event"
+      }
+    },
+    {
+      "id": "jrope.createseekingloopevents",
+      "displayName": "Create Loop Events with Seek from Selected Item",
+      "program": "python",
+      "startMode": "MultipleSelectionSingleProcessSpaceSeparated",
+      "args": "\"${WwiseProjectRoot}/Scripts/jrope_create_loop_event_with_seek_from_selected.py\" ${id}",
+      "redirectOutputs": true,
+      "contextMenu": {
+        "basePath": "JROPE",
+        "enabledFor": "BlendContainer,RandomSequenceContainer,Sound,SwitchContainer"
+      }
+    },
+    {
+      "id": "jrope.createrandomcontainersfromsounds",
+      "displayName": "Create Random Containers from Selected Sounds",
+      "program": "python",
+      "startMode": "MultipleSelectionSingleProcessSpaceSeparated",
+      "args": "\"${WwiseProjectRoot}/Scripts/jrope_create_random_containers_from_sounds.py\" ${id}",
+      "redirectOutputs": true,
+      "contextMenu": {
+        "basePath": "JROPE",
+        "enabledFor": "Sound"
+      }
+    },
+    {
+      "id": "jrope.renameobjectsfromchildsounds",
+      "displayName": "Rename Selected Containers from Child Sounds",
+      "program": "python",
+      "startMode": "MultipleSelectionSingleProcessSpaceSeparated",
+      "args": "\"${WwiseProjectRoot}/Scripts/jrope_rename_objects_from_child_sounds.py\" ${id}",
+      "redirectOutputs": true,
+      "contextMenu": {
+        "basePath": "JROPE",
+        "enabledFor": "BlendContainer,RandomSequenceContainer,SwitchContainer,ActorMixer,Folder"
+      }
+    },
+    {
+      "id": "jrope.convertfolderoractormixer",
+      "displayName": "Convert Folder <-> AM",
+      "program": "python",
+      "startMode": "SingleSelectionSingleProcess",
+      "args": "\"${WwiseProjectRoot}/Scripts/jrope_convert_folder_or_AM.py\" ${id}",
+      "redirectOutputs": true,
+      "contextMenu": {
+        "basePath": "JROPE",
+        "enabledFor": "ActorMixer,Folder"
+      }
+    },
+    {
+      "id": "jrope.convertrandomorblend",
+      "displayName": "Convert Random <-> Blend Container",
+      "program": "python",
+      "startMode": "MultipleSelectionSingleProcessSpaceSeparated",
+      "args": "\"${WwiseProjectRoot}/Scripts/jrope_convert_random_or_blend.py\" ${id}",
+      "redirectOutputs": true,
+      "contextMenu": {
+        "basePath": "JROPE",
+        "enabledFor": "RandomSequenceContainer,BlendContainer"
+      }
+    },
+    {
+      "id": "jrope.createeventsfromclipboard",
+      "displayName": "Create Events from Clipboard",
+      "program": "python",
+      "startMode": "SingleSelectionSingleProcess",
+      "args": "\"${WwiseProjectRoot}/Scripts/jrope_bulk_create_events_in_location_from_clipboard.py\" ${id}",
+      "redirectOutputs": true,
+      "contextMenu": {
+        "basePath": "JROPE",
+        "enabledFor": "Folder,WorkUnit"
+      }
+    },
+    {
+      "id": "jrope.createcontainersfromclipboard",
+      "displayName": "Create Containers from Clipboard and Link to Matching Events",
+      "program": "python",
+      "startMode": "SingleSelectionSingleProcess",
+      "args": "\"${WwiseProjectRoot}/Scripts/jrope_bulk_create_containers_in_location_from_clipboard.py\" ${id}",
+      "redirectOutputs": true,
+      "contextMenu": {
+        "basePath": "JROPE",
+        "enabledFor": "ActorMixer,Folder,WorkUnit"
+      }
+    },
+    {
+      "id": "jrope.generatesoundbanksfromselectedcontent",
+      "displayName": "Generate Soundbanks from Selected Content",
+      "program": "python",
+      "startMode": "SingleSelectionSingleProcess",
+      "args": "\"${WwiseProjectRoot}/Scripts/jrope_Generate_Soundbanks_for_Selected_Content.py\" ${id}",
+      "redirectOutputs": true,
+      "contextMenu": {
+        "basePath": "JROPE"
+      }
+    },
+    {
+      "id": "jrope.bouncelayers.bounce",
+      "displayName": "Bounce Layers to Single Layer",
+      "program": "python",
+      "args": "\"${WwiseProjectRoot}/Scripts/jrope_BounceLayers.py\" ${id}",
+      "redirectOutputs": true,
+      "startMode": "SingleSelectionSingleProcess",
+      "contextMenu": {
+        "basePath": "JROPE",
+        "visibleFor": "BlendContainer,RandomSequenceContainer,SwitchContainer,ActorMixer",
+        "enabledFor": "BlendContainer,RandomSequenceContainer,SwitchContainer,ActorMixer"
+      }
+    },
+    {
+      "id": "jrope.listunusedoriginals",
+      "displayName": "List Unused Originals Files",
+      "program": "python",
+      "startMode": "SingleSelectionSingleProcess",
+      "args": "\"${WwiseProjectRoot}/Scripts/jrope_list_unused_originals.py\"",
+      "redirectOutputs": false,
+      "contextMenu": {
+        "basePath": "JROPE",
+        "enabledFor": "WorkUnit,Folder,ActorMixer,PhysicalFolder"
+      }
+    },
+    {
+      "id": "jrope.moveunusedoriginals",
+      "displayName": "Move Unused Originals From Report",
+      "program": "python",
+      "startMode": "SingleSelectionSingleProcess",
+      "args": "\"${WwiseProjectRoot}/Scripts/jrope_move_unused_originals.py\"",
+      "redirectOutputs": false,
+      "contextMenu": {
+        "basePath": "JROPE",
+        "enabledFor": "WorkUnit,Folder,ActorMixer,PhysicalFolder"
+      }
+    },
+    {
+      "id": "jrope.compensatemakeupforloudnessnormalization",
+      "displayName": "Compensate Gain for Loudness Normalization",
+      "program": "python",
+      "startMode": "MultipleSelectionSingleProcessSpaceSeparated",
+      "args": "\"${WwiseProjectRoot}/Scripts/jrope_compensate_makeup_for_loudness_normalization.py\" ${id}",
+      "redirectOutputs": true,
+      "contextMenu": {
+        "basePath": "JROPE",
+        "enabledFor": "ActorMixer,BlendContainer,RandomSequenceContainer,SwitchContainer"
+      }
+    }
+  ]
+}
