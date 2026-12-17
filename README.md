@@ -1,4 +1,4 @@
-# Wwise-Tools
+# Wwise Tools
 Scripts, Plugins, and other misc tools for Audiokinetic Wwise.
 
 The repo is laid out the way the tools install into a Wwise project: copy `Add-ons/` and
