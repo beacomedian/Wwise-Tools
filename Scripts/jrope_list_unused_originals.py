@@ -39,7 +39,8 @@ import os
 import tkinter
 from tkinter.messagebox import showinfo, showerror
 from waapi import WaapiClient, CannotConnectToWaapiException
-from jrope_helpers import (UNUSED_ORIGINALS_DIR, find_originals_dir, make_file_logger,
+from jrope_helpers import (UNUSED_ORIGINALS_DIR, WHITELIST_NAME, find_originals_dir,
+                           is_whitelisted, load_whitelist, make_file_logger,
                            normalize_path, original_usage_key, raise_window,
                            referenced_original_paths)
 
@@ -54,64 +55,6 @@ SOURCE_EXTENSIONS = {'.wav', '.mp3', '.m4a', '.flac', '.ogg', '.aif', '.aiff', '
 SKIPPED_TOP_LEVEL_DIRS = {'plugins', UNUSED_ORIGINALS_DIR.casefold()}
 
 REPORTS_DIR_NAME = 'jrope_unused_originals_reports'
-WHITELIST_NAME = 'unused_originals_whitelist.txt'
-
-WHITELIST_TEMPLATE = '''\
-# Unused originals whitelist: files and folders listed here are never reported
-# as UNUSED (so "Move Unused Originals From Report" never moves them).
-#
-# Paste lines straight from a report:
-#   - a [folder] line followed by file lines under it: just those files
-#   - a [folder] line with nothing under it: everything in that folder
-#   - a path relative to Originals also works, e.g. SFX\\Foo\\Bar.wav
-# Lines starting with # are ignored.
-
-'''
-
-
-def load_whitelist(path):
-    '''(files, folders) to ignore, as casefolded paths relative to Originals.
-    Creates the file with instructions if it doesn't exist yet.'''
-    if not os.path.exists(path):
-        with open(path, 'w', encoding='utf-8') as f:
-            f.write(WHITELIST_TEMPLATE)
-        return set(), set()
-
-    files, folders = set(), set()
-    header, header_has_files = None, False
-
-    def close_header():
-        if header is not None and not header_has_files:
-            folders.add(header)
-
-    with open(path, encoding='utf-8-sig') as f:
-        for raw in f:
-            stripped = raw.strip()
-            if not stripped or stripped.startswith('#'):
-                continue
-            if stripped.startswith('[') and stripped.endswith(']'):
-                close_header()
-                folder = stripped[1:-1].strip().strip('\\/')
-                header = '' if folder in ('', '.') else os.path.normpath(folder).casefold()
-                header_has_files = False
-                continue
-            name = os.path.normpath(stripped.split('\t')[0].strip())
-            if header is not None and os.sep not in name:
-                # A bare file name belongs to the [folder] line above it.
-                files.add(os.path.join(header, name).casefold() if header else name.casefold())
-                header_has_files = True
-            else:
-                files.add(name.casefold())          # a path relative to Originals
-        close_header()
-    return files, folders
-
-
-def is_whitelisted(relative, files, folders):
-    relative = relative.casefold()
-    if relative in files:
-        return True
-    return any(folder == '' or relative.startswith(folder + os.sep) for folder in folders)
-
 
 def scan_originals(originals_dir) -> list:
     """All source-media files on disk under Originals, skipping non-source folders."""

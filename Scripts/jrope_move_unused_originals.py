@@ -3,7 +3,7 @@ r'''
  * Script Author: Jesse Rope
  * AI: Claude Opus 5.5
  * Wwise Version: 2025.1.8
- * Script Version: 1.0
+ * Script Version: 1.1
  * About:
     # Companion to jrope_list_unused_originals.py. Reads one of its .txt reports
     # and moves every file still listed under UNUSED, plus its .akd, into
@@ -17,6 +17,9 @@ r'''
     # the open project's Originals folder, and any file the project references
     # now (added since the report was written) is left in place.
     #
+    # Files in the whitelist (unused_originals_whitelist.txt, next to the
+    # reports) are left in place even if an older report still lists them.
+    #
     # A name already taken in _unused gets a numeric suffix (Click_1.wav) rather
     # than overwriting what is there.
     #
@@ -24,6 +27,7 @@ r'''
     # With no argument it asks for the report, starting in the reports folder.
  * Changelog:
     # 1.0 - Initial Release
+    # 1.1 - Whitelisted files are left in place, checked at move time.
  * To Do:
     #
 '''
@@ -40,7 +44,8 @@ from datetime import datetime
 from tkinter.filedialog import askopenfilename
 from tkinter.messagebox import askyesno, showerror, showinfo
 from waapi import WaapiClient, CannotConnectToWaapiException
-from jrope_helpers import (UNUSED_ORIGINALS_DIR, find_originals_dir, make_file_logger,
+from jrope_helpers import (UNUSED_ORIGINALS_DIR, WHITELIST_NAME, find_originals_dir,
+                           is_whitelisted, load_whitelist, make_file_logger,
                            normalize_path, original_usage_key, raise_window,
                            referenced_original_paths)
 
@@ -247,11 +252,23 @@ try:
                            for p in referenced_original_paths(client)}
 
     to_move, outside, now_used, gone = classify(candidates, originals_dir, referenced_keys)
+
+    # The whitelist as it is now, so files whitelisted after the report was
+    # written are still left alone.
+    white_files, white_folders = load_whitelist(os.path.join(reports_dir, WHITELIST_NAME),
+                                                create=False)
+    relative_root = os.path.realpath(originals_dir)
+    whitelisted = [p for p in to_move if is_whitelisted(
+        os.path.relpath(os.path.realpath(p), relative_root), white_files, white_folders)]
+    whitelisted_set = set(whitelisted)
+    to_move = [p for p in to_move if p not in whitelisted_set]
     moves = plan_moves(to_move, originals_dir)
     akd_count = len(moves) - len(to_move)
     unused_root = os.path.join(os.path.realpath(originals_dir), UNUSED_ORIGINALS_DIR)
 
     skipped_note = ''
+    if whitelisted:
+        skipped_note += f'\n{len(whitelisted)} whitelisted: left in place.'
     if now_used:
         skipped_note += f'\n{len(now_used)} now referenced by the project: left in place.'
     if gone:
@@ -284,6 +301,7 @@ try:
     write_log_section(log, 'Removed empty folders', removed_dirs)
     write_log_section(log, 'Left in place: now referenced by the project', now_used)
     write_log_section(log, 'Skipped: already gone', gone)
+    write_log_section(log, 'Left in place: whitelisted', whitelisted)
     write_log_section(log, f'Left in place: outside Originals or already in {UNUSED_ORIGINALS_DIR}', outside)
 
     summary = f'Moved {len(moved)} files into\n{unused_root}'

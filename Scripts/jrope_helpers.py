@@ -204,6 +204,68 @@ def original_usage_key(path, originals_dir):
     return os.path.join(voices_dir, parts[1])
 
 
+# Whitelist of unused originals to leave alone, kept next to the reports.
+WHITELIST_NAME = 'unused_originals_whitelist.txt'
+
+WHITELIST_TEMPLATE = '''\
+# Unused originals whitelist: files and folders listed here are never reported
+# as UNUSED (so "Move Unused Originals From Report" never moves them).
+#
+# Paste lines straight from a report:
+#   - a [folder] line followed by file lines under it: just those files
+#   - a [folder] line with nothing under it: everything in that folder
+#   - a path relative to Originals also works, e.g. SFX\\Foo\\Bar.wav
+# Lines starting with # are ignored.
+
+'''
+
+
+def load_whitelist(path, create=True):
+    '''(files, folders) to ignore, as casefolded paths relative to Originals.
+    Shared by the list and move unused-originals tools. A missing file whitelists
+    nothing; with create=True it is written with instructions.'''
+    if not os.path.exists(path):
+        if create:
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(WHITELIST_TEMPLATE)
+        return set(), set()
+
+    files, folders = set(), set()
+    header, header_has_files = None, False
+
+    def close_header():
+        if header is not None and not header_has_files:
+            folders.add(header)
+
+    with open(path, encoding='utf-8-sig') as f:
+        for raw in f:
+            stripped = raw.strip()
+            if not stripped or stripped.startswith('#'):
+                continue
+            if stripped.startswith('[') and stripped.endswith(']'):
+                close_header()
+                folder = stripped[1:-1].strip().strip('\\/')
+                header = '' if folder in ('', '.') else os.path.normpath(folder).casefold()
+                header_has_files = False
+                continue
+            name = os.path.normpath(stripped.split('\t')[0].strip())
+            if header is not None and os.sep not in name:
+                # A bare file name belongs to the [folder] line above it.
+                files.add(os.path.join(header, name).casefold() if header else name.casefold())
+                header_has_files = True
+            else:
+                files.add(name.casefold())          # a path relative to Originals
+        close_header()
+    return files, folders
+
+
+def is_whitelisted(relative, files, folders):
+    relative = relative.casefold()
+    if relative in files:
+        return True
+    return any(folder == '' or relative.startswith(folder + os.sep) for folder in folders)
+
+
 # --- Script plumbing ---------------------------------------------------------
 
 def make_file_logger(log_path):
