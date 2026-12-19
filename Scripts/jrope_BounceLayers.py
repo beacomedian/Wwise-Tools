@@ -183,7 +183,7 @@ class Target:
     output_bus: str | None                 # original Output Bus id (to restore)
     override_output: bool                  # original @OverrideOutput (to restore)
     sources: list[dict] = field(default_factory=list)   # immediate child containers
-    has_infinite_loop: bool = False        # a descendant loops forever (IsLoopingInfinite)
+    has_infinite_loop: bool = False        # an active Sound or container loops forever
     looping_sources: list[dict] = field(default_factory=list)
     originals_subfolder: str = ""          # mirrored from an existing sibling sound
     rerouting_descendants: list[dict] = field(default_factory=list)  # override own output
@@ -227,6 +227,44 @@ def get_selected(client: WaapiClient) -> str | None:
     )
     objs = (res or {}).get("objects", [])
     return objs[0]["id"] if objs else None
+
+
+# Looping lives under different property names depending on object type:
+#   Sound                   -> IsLoopingEnabled / IsLoopingInfinite / LoopCount
+#   RandomSequenceContainer -> PlayMechanismLoop / PlayMechanismInfiniteOrNumberOfLoops
+#                              / PlayMechanismLoopCount, and the Loop only takes
+#                              effect in Continuous play mode (StepOrContinuous = 0).
+#                              In Step mode Wwise greys the Loop checkbox out.
+# Blend/Switch containers and Actor-Mixers have no loop setting of their own.
+SOUND_LOOP_FIELDS = ["@IsLoopingEnabled", "@IsLoopingInfinite", "@LoopCount"]
+CONTAINER_LOOP_FIELDS = [
+    "@PlayMechanismStepOrContinuous",        # 0 = Continuous, 1 = Step
+    "@PlayMechanismLoop",
+    "@PlayMechanismInfiniteOrNumberOfLoops",  # 0 = Infinite, 1 = No. of loops
+    "@PlayMechanismLoopCount",
+]
+PLAY_MODE_CONTINUOUS = 0
+LOOP_MODE_INFINITE = 0
+
+
+def _loop_info(o: dict) -> dict | None:
+    """Normalize an object's loop settings into {"_infinite", "_loop_count"}.
+    Returns None when the object does not loop (or cannot, e.g. a Step-mode
+    container whose Loop box is ticked but inactive)."""
+    if o.get("type") == "Sound":
+        if not o.get("@IsLoopingEnabled"):
+            return None
+        return {"_infinite": bool(o.get("@IsLoopingInfinite")),
+                "_loop_count": o.get("@LoopCount")}
+    if o.get("type") == "RandomSequenceContainer":
+        if not o.get("@PlayMechanismLoop"):
+            return None
+        if o.get("@PlayMechanismStepOrContinuous") != PLAY_MODE_CONTINUOUS:
+            return None                     # Step mode: Loop is ignored by Wwise
+        return {"_infinite": (o.get("@PlayMechanismInfiniteOrNumberOfLoops")
+                              == LOOP_MODE_INFINITE),
+                "_loop_count": o.get("@PlayMechanismLoopCount")}
+    return None
 
 
 def resolve_target(client: WaapiClient, target_id: str | None) -> Target:
@@ -281,13 +319,15 @@ def resolve_target(client: WaapiClient, target_id: str | None) -> Target:
     # Inclusion up to the target are true. A disabled/excluded (Inclusion=false)
     # container is silent in transport audition, so its (even infinite) loops must
     # be ignored. Finite loops (IsLoopingInfinite=false) and one-shots play out and
-    # auto-stop, so they must NOT be capped. Discriminator = @IsLoopingInfinite
-    # (NOT @LoopCount). Walk the subtree with inclusion + parent to judge activity.
+    # auto-stop, so they must NOT be capped. Discriminator = the infinite flag
+    # (NOT the loop count). Walk the subtree with inclusion + parent to judge activity.
+    # Sounds and Random/Sequence containers store looping under DIFFERENT property
+    # names, so both sets are requested; _loop_info() folds them into one shape.
     subtree = waql(
         client,
         f'$ "{target_id}" select this, descendants',
         ["id", "name", "type", "parent", "@Inclusion",
-         "@IsLoopingEnabled", "@IsLoopingInfinite", "@LoopCount"],
+         *SOUND_LOOP_FIELDS, *CONTAINER_LOOP_FIELDS],
     )
     by_id = {o["id"]: o for o in subtree}
 
@@ -301,12 +341,14 @@ def resolve_target(client: WaapiClient, target_id: str | None) -> Target:
             return True
         return _active((o.get("parent") or {}).get("id"))
 
-    tgt.looping_sources = [
-        {**o, "_active": _active(o["id"])}
-        for o in subtree if o.get("@IsLoopingEnabled")
-    ]
+    tgt.looping_sources = []
+    for o in subtree:
+        info = _loop_info(o)
+        if info is not None:
+            tgt.looping_sources.append(
+                {**o, **info, "_active": _active(o["id"])})
     tgt.has_infinite_loop = any(
-        s["_active"] and s.get("@IsLoopingInfinite") for s in tgt.looping_sources
+        s["_active"] and s["_infinite"] for s in tgt.looping_sources
     )
 
     # Descendants that override their own Output Bus route straight to that bus,
@@ -1187,10 +1229,10 @@ def _run(client: WaapiClient, args) -> int:
         for d in tgt.looping_sources:
             if not d.get("_active"):
                 kind = "disabled (excluded) -> ignored"
-            elif d.get("@IsLoopingInfinite"):
+            elif d["_infinite"]:
                 kind = "infinite + active -> needs record-length cap"
             else:
-                kind = f"finite ({d.get('@LoopCount')}x) -> plays out"
+                kind = f"finite ({d['_loop_count']}x) -> plays out"
             log(f"    looping: {d['name']} ({d['type']}) [{kind}]")
         if tgt.rerouting_descendants:
             log("WARNING: these descendants override their Output Bus and will "

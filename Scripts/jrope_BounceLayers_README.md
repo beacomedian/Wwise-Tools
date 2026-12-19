@@ -69,7 +69,9 @@ Select a container ─▶ right-click ─▶ JROPE ▸ Bounce Layers to Single L
 to Single Layer**. You can also just run the main script from Python. A small dialog asks for:
 - **Variations** — how many takes (N).
 - **Record length** — shown only when an active source loops **infinitely**
-  (`IsLoopingInfinite`); as an infinite loop never ends, you define a duration.
+  (a Sound with `IsLoopingInfinite`, or a Random/Sequence container in
+  Continuous mode with Loop set to Infinite); as an infinite loop never ends,
+  you define a duration.
   One-shots and finite loops play out on their own. 
 - **Dry run** — capture + import but don't disable/move the originals. 
 - **Compensate as Make-Up Gain on Bounces** — shown only when the target inherits
