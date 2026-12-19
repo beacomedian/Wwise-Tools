@@ -54,7 +54,7 @@ Scripts are read fresh on every run; only changes to `jrope.json` need a reload.
 ### SoundBanks & Project
 | Menu item | Script | What it does |
 |---|---|---|
-| List Unused Originals Files | `jrope_list_unused_originals.py` | Read-only report of files under `Originals` that nothing references, and references whose file is missing, grouped by folder. Writes to `Scripts/jrope_unused_originals_reports/`. |
+| List Unused Originals Files | `jrope_list_unused_originals.py` | Read-only report of files under `Originals` that nothing references, and references whose file is missing, grouped by folder. Writes to `Scripts/jrope_unused_originals_reports/`. To stop files being reported, paste their lines (with their `[folder]` line, or the folder line alone for a whole folder) into `unused_originals_whitelist.txt` in that folder; whitelisted files are listed separately and never moved. |
 | Move Unused Originals From Report | `jrope_move_unused_originals.py` | Asks for a report from the tool above and moves every file still listed under UNUSED, plus its `.akd`, into `Originals\_unused\`, recreating the folder it came from, then removes any folders the move left empty. Delete a line from the report first to keep that file. Refuses a report from a different project, leaves alone any file the project has started using since the report was written, and adds `_1` rather than overwrite a name already in `_unused`. Logs what it did next to the reports. |
 
 ### SoundBank generation hook
