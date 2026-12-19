@@ -157,18 +157,6 @@
         "basePath": "JROPE",
         "enabledFor": "WorkUnit,Folder,ActorMixer,PhysicalFolder"
       }
-    },
-    {
-      "id": "jrope.compensatemakeupforloudnessnormalization",
-      "displayName": "Compensate Gain for Loudness Normalization",
-      "program": "python",
-      "startMode": "MultipleSelectionSingleProcessSpaceSeparated",
-      "args": "\"${WwiseProjectRoot}/Scripts/jrope_compensate_makeup_for_loudness_normalization.py\" ${id}",
-      "redirectOutputs": true,
-      "contextMenu": {
-        "basePath": "JROPE",
-        "enabledFor": "ActorMixer,BlendContainer,RandomSequenceContainer,SwitchContainer"
-      }
     }
   ]
 }

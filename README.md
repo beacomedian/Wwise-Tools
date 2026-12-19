@@ -42,7 +42,6 @@ Scripts are read fresh on every run; only changes to `jrope.json` need a reload.
 | Remove Sounds From Selected Structure & Children | `jrope_remove_sounds_from_selected_containers.py` | Deletes every Sound under the selection, leaving the container structure to reuse as a template. |
 | Duplicate Selected Structure as Empty Template | `jrope_duplicate_structure_as_template.py` | Copies the selection to a destination you type or paste (path or GUID) with every Sound removed. Containers keep their properties, RTPCs, States and references; selected Work Units and Folders, and any Work Units nested in the copy, become virtual Folders, so no new `.wwu` files are created. One undo step; a failed run undoes itself. Music Tracks keep their sources. |
 | Create Containers from Clipboard and Link to Matching Events | `jrope_bulk_create_containers_in_location_from_clipboard.py` | For each Event name on the clipboard, creates a Blend container under the selection and adds a Play action targeting it to the matching Event. |
-| Compensate Gain for Loudness Normalization | `jrope_compensate_makeup_for_loudness_normalization.py` | Offsets Make-Up Gain or Voice Volume by the average normalization gain of the sources below, so enabling loudness normalization doesn't change the mix. Not idempotent: run it once. |
 
 ### Events
 | Menu item | Script | What it does |

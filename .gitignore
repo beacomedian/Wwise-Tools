@@ -225,4 +225,4 @@ sync.ffs_db
 
 # Private tools still in progress (kept on disk, not shared)
 Add-ons/Commands/jrope_private.json
-Scripts/jrope_Generate_Soundbanks_for_Selected_Content.py
+Scripts/private/
