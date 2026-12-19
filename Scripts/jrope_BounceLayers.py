@@ -1166,9 +1166,9 @@ def _show_help(parent, tgt: Target) -> None:
       "Without compensation, the bounce would become louder or quieter than the source it is intending to mirror. "
       "By default, compensation is applied PRE-bounce (temporarily boosting the "
       "target's Voice Volume during capture); however, this can clip if the source "
-      "files are already loud/maximized. Enable this option to instead without "
-      "pre-bounce compensation and add Make-Up Gain to the "
-      f"\"<Name>{COMP_SUFFIX}\" container POST-bounce instead. This option is only shown when the target "
+      "files are already loud/maximized. Enable this option to skip the "
+      "pre-bounce boost and instead add Make-Up Gain to the "
+      f"\"<Name>{COMP_SUFFIX}\" container POST-bounce. This option is only shown when the target "
       "actually inherits gain modification.")
 
     if tgt.rerouting_descendants:
@@ -1250,9 +1250,9 @@ def main() -> int:
     ap.add_argument("--record-length", type=float, default=None,
                     help="Duration for loops (seconds).")
     ap.add_argument("--dry-run", action="store_true",
-                    help="Capture + import but do move and disable originals.")
+                    help="Capture + import but leave the originals in place.")
     ap.add_argument("--comp-makeup", action="store_true",
-                    help="Apply gain compensation post-bounce"
+                    help="Apply gain compensation post-bounce "
                          "(default is pre-bounce).")
     ap.add_argument("--loop-mode", choices=["container", "source"],
                     default=DEFAULT_LOOP_MODE,
@@ -1310,8 +1310,7 @@ def _run(client: WaapiClient, args) -> int:
             log(f"    looping: {d['name']} ({d['type']}) [{kind}]")
         if tgt.rerouting_descendants:
             log("WARNING: these descendants override their Output Bus and will "
-                "not be captured. Disable Output Bus Override to include them."
-                "capture bus):")
+                "not be captured. Disable Output Bus Override to include them:")
             for d in tgt.rerouting_descendants:
                 bus = (d.get("@OutputBus") or {}).get("name", "?")
                 log(f"    - {d['name']} ({d['type']}) -> {bus}")
