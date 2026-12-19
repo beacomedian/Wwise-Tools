@@ -3,11 +3,14 @@
  * Author: Jesse Rope
  * AI: Claude Sonnet 4.6
  * Wwise: 2025.1.8
- * Script Version: 1
+ * Script Version: 1.1
  * About:
-    # For selected objects, parent in new random container according to base name
+    # For selected objects, parent in new random container according to base name.
+    # The variant number can end the name (Hit_01) or be followed by a suffix
+    # (Hit_01_JROPE); the container keeps the suffix (Hit_JROPE).
  * Changelog:
     # 1.0 - Initial Release
+    # 1.1 - Variant numbers followed by a suffix are recognised.
  * To Do:
     # 
 '''
@@ -32,19 +35,32 @@ tk.withdraw()
 # Functions
 # ---------------------------------------------------------------------------
 
+# A trailing variant number, with or without a separator before it.
+TRAILING_NUMBER = re.compile(r'[\s_-]?\d+$')
+# The last number in the name, between separators and followed by a suffix
+# with no digits in it: 'Impact_01_JROPE'.
+NUMBER_BEFORE_SUFFIX = re.compile(r'^(?P<base>.*)[\s_-]\d+(?P<suffix>[\s_-][^\d]*)$')
+
+
 def strip_numeric_suffix(name: str) -> str:
     """
-    Remove a trailing variant number from a sound name, along with its
-    separator character (underscore, hyphen, or space).
+    Remove the variant number from a sound name, along with its separator
+    character (underscore, hyphen, or space). Text after the number is kept.
 
     Examples
     --------
     'Transform_Hit_001'      -> 'Transform_Hit'
     'Tether Obj Spawn-002'   -> 'Tether Obj Spawn'
     'Strand Loop1'           -> 'Strand Loop'
-    'AOE Loop'               -> 'AOE Loop'   (no suffix, returned unchanged)
+    'Glass_Impact_01_JROPE'  -> 'Glass_Impact_JROPE'
+    'AOE Loop'               -> 'AOE Loop'   (no number, returned unchanged)
     """
-    return re.sub(r'[\s_-]?\d+$', '', name).strip()
+    if TRAILING_NUMBER.search(name):
+        return TRAILING_NUMBER.sub('', name).strip()
+    match = NUMBER_BEFORE_SUFFIX.match(name)
+    if match:
+        return (match['base'] + match['suffix']).strip()
+    return name.strip()
 
 
 def group_sounds_by_base_name(sound_objects: list) -> dict:
