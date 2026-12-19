@@ -5,33 +5,23 @@
  * Wwise: 2025.1.8
  * Script Version: 1.0
  * About:
-    # Flattens a multi-layer Wwise container (e.g. a Blend container holding
-    # several Random containers) into a single baked Random container of
-    # pre-rendered variation takes, by capturing the container's live output
-    # through the Wwise Recorder. High-level flow:
-    #   1. Resolve the target container (arg GUID or current Wwise selection).
-    #   2. Inspect its subtree; detect looping sources among objects to bounce.
-    #   3. Prompt for the number of variations N (and a fixed record length if a
-    #      loop was detected).
-    #   4. Route the target's Output Bus to a pre-made ISOLATED capture bus (an
-    #      Audio Bus carrying only a Wwise Recorder), so the container's layers
-    #      are SUMMED there and no higher-level mix colours the capture. (The bus
-    #      is made once by hand -- a WAAPI-created bus does not engage Wwise's
-    #      live audio render.)
-    #   5. Drive the transport N times, writing one finalized WAV per take.
-    #   6. Import the takes into a new "<Name>_COMP" Random container child
-    #      (a single take is imported as a Sound child of the target instead --
-    #      there is nothing to randomize between).
-    #   7. (unless --dry-run) Group the original source containers into a disabled
-    #      "preComp" container inside the target (Inclusion off -> excluded).
-    #   8. Restore the target's original routing, disconnect.
-    # Requires: Wwise Authoring running with WAAPI enabled (User Preferences ->
-    # "Enable Wwise Authoring API") and `pip install waapi-client`, plus the
-    # one-time capture bus + Recorder ShareSet (see BounceLayers/README.md).
+    # Flattens a multi-layer container into one Random container of N baked
+    # takes, recorded through the Wwise Recorder:
+    #   1. Resolve the target (GUID arg or selection); detect infinite loops.
+    #   2. Prompt for options.
+    #   3. Reroute the target to the capture bus; flatten positioning and
+    #      compensate hierarchy gain.
+    #   4. Play it N times, one WAV per take; trim silence.
+    #   5. Import into "<Name>_COMP" (one take: a Sound under the target); set
+    #      looping.
+    #   6. Move the originals into a disabled "preComp" (unless Test Run).
+    #   7. Restore everything.
+    # Setup and usage: jrope_BounceLayers_README.md.
  * Changelog:
+    # 1.1 - Bounces of infinitely-looping sources now loop infinitely too,
+    #       either as a looping container or looping takes, with an optional
+    #       crossfade; looping Random/Sequence containers are detected
     # 1.0 - Initial Release
- * To Do:
-    # Copy looping settings to new bounces on infinite loop runs
 '''
 
 from __future__ import annotations
@@ -54,55 +44,40 @@ import tkinter
 from tkinter.messagebox import showinfo, showerror
 from waapi import WaapiClient, CannotConnectToWaapiException
 
-# Hidden Tk root for messagebox dialogs; the interactive windows below parent
-# off it (Toplevel) so every dialog shares one interpreter. Destroyed at exit.
+# Hidden Tk root; every dialog is a Toplevel of it. Destroyed at exit.
 _TK_ROOT = tkinter.Tk()
 _TK_ROOT.withdraw()
 
 
 # ---------------------------------------------------------------------------
-# CONFIG  (things you may want to tune; VERIFY-LIVE items need a running Wwise)
+# CONFIG
 # ---------------------------------------------------------------------------
 
-# --- Names (change these to taste) -----------------------------------------
-# Suffix for the comp Random container and its take .wav files. With the default,
-# a target "Foo" produces the container "Foo_COMP" holding takes "Foo_COMP_01",
-# "Foo_COMP_02", ... (and matching .wav files).
-COMP_SUFFIX = "_COMP"
-# Name of the disabled container created INSIDE the target that holds the
-# original (pre-comp) source layers as an editable, excluded backup.
-PRECOMP_NAME = "preComp"
-
-# Default number of variations (takes) pre-filled in the dialog / used by
-# --no-gui when -n/--variations is not passed.
+COMP_SUFFIX = "_COMP"       # "Foo" -> "Foo_COMP" holding "Foo_COMP_01", _02, ...
+PRECOMP_NAME = "preComp"    # disabled container inside the target holding originals
 DEFAULT_VARIATIONS = 5
 
-# Hierarchy voice-gain compensation. Voice Volume + Make-Up Gain set on the
-# target and its ancestors is baked into the bounce AND re-applied when the
-# _COMP is re-imported under the same hierarchy -> double attenuation. The tool
-# compensates by the negative of that summed gain (e.g. -12 dB Voice + +4 dB
-# Make-Up = -8 dB net -> +8 dB compensation). Modes:
-#   "pre"  - temporarily boost the target's Voice Volume during capture so the
-#            recording excludes the inherited gain (re-import re-applies it once).
-#            Raw WAVs come out un-attenuated; can CLIP if that gain was headroom.
-#   "post" - leave the recording at natural level and set the _COMP container's
-#            Voice Volume to cancel the inherited gain. Never clips.
-#   "off"  - no compensation.
-VOLUME_COMPENSATION = "pre"
+# Looping for infinite-loop bounces:
+#   "container" - _COMP loops (Continuous + Infinite); crossfade = Xfade transition.
+#   "source"    - each take loops; crossfade = source loop crossfade.
+DEFAULT_LOOP_MODE = "container"
+DEFAULT_XFADE = 1         # seconds; 0 = off
 
-# Positioning neutralization. The capture is a voice, so the target's Positioning
-# is baked into the take -- distance attenuation (volume, filtering, aux sends) and
-# 3D spatialization as evaluated at the transport's listener position -- AND applied
-# a second time when the _COMP plays back under the same hierarchy. When True, the
-# target's positioning is overridden and flattened for the capture, then restored
-# exactly in teardown. The Attenuation ShareSet REFERENCE is never touched, only the
-# enable flags: losing that pointer is the one failure here that can't be undone.
+# Voice Volume + Make-Up Gain on the target and its ancestors is baked into the
+# takes and applied again on playback, so it is cancelled:
+#   "pre"  - boost the target's Voice Volume during capture (can clip but preferrable un-normalized sounds).
+#   "post" - set _COMP's Voice Volume afterwards. (use for normalized sounds)
+#   "off"  - no compensation.
+VOLUME_COMPENSATION = "post"
+
+# Positioning would also be baked in and applied twice. When True the target's
+# positioning is overridden and flattened for the capture, then restored. Only
+# the enable flags change, never the Attenuation ShareSet reference.
 NEUTRALIZE_POSITIONING = True
 
-# What each neutralized property is set to for the capture. Names and types verified
-# live on 2025.1.8 (3DSpatialization is an int16; 0 = None). ListenerRelativeRouting
-# gates the whole 3D chain, so attenuation stays off even if the EnableAttenuation
-# write is the one that fails.
+# Capture values (verified on 2025.1.8; 3DSpatialization 0 = None).
+# ListenerRelativeRouting gates the whole 3D chain, so attenuation stays off
+# even if the EnableAttenuation write fails.
 POSITIONING_CAPTURE_VALUES = {
     "ListenerRelativeRouting": False,
     "EnableAttenuation": False,
@@ -112,25 +87,14 @@ POSITIONING_CAPTURE_VALUES = {
 
 WAAPI_URL = "ws://127.0.0.1:8080/waapi"
 
-# One-time setup (see README): a dedicated Audio Bus carrying ONLY a Wwise
-# Recorder ShareSet. A bus created via WAAPI at runtime does NOT get wired into
-# Wwise's live audio render (confirmed: it records nothing), so the capture bus
-# is made once by hand and reused. The tool reroutes the target's Output Bus to
-# it and sets the Recorder's filename per take. Looked up by name so it works
-# wherever it sits in the bus hierarchy.
+# Made once by the setup script (a bus made at runtime over WAAPI records
+# nothing). Both are found by name, so they can live anywhere.
 CAPTURE_BUS_NAME = "BounceLayers_CaptureBus"
-# The Wwise Recorder ShareSet on the capture bus (its AuthoringFilename is set
-# per take). Looked up by NAME so it works wherever it sits in the Effects
-# section (any Work Unit) -- relocation-safe, like the capture bus.
 RECORDER_SHARESET_NAME = "BounceLayers_Recorder"
-RECORDER_FILE_PROPERTY = "AuthoringFilename"   # authoring-transport output path
+RECORDER_FILE_PROPERTY = "AuthoringFilename"   # Recorder output path, set per take
+BUS_BYPASS_PROPERTY = "BypassEffect"           # toggled to finalize each take's file
 
-# Bus property toggled to arm/flush the Recorder between takes (validated live:
-# bypass->unbypass finalizes each take's file cleanly, one file per take).
-BUS_BYPASS_PROPERTY = "BypassEffect"
-
-# Scratch dir for the raw take WAVs before they are imported (import copies them
-# into the project's Originals folder, after which these are deleted).
+# Raw takes, deleted after import copies them into Originals.
 SCRATCH_DIR = os.path.join(
     os.environ.get("TEMP", os.path.expanduser("~")), "BounceLayers"
 )
@@ -139,24 +103,18 @@ SCRATCH_DIR = os.path.join(
 TRANSPORT_POLL = 0.1        # how often to poll transport state
 IDLE_TAIL = 0.5             # extra time recorded after the object goes idle (tail)
 INTER_TAKE_PAUSE = 0.25     # settle time between takes
-AUTO_MAX_DURATION = 60.0    # safety cap when auto-stopping (one-shots/finite loops
-                            # play out before this; guards an undetected inf. loop)
+AUTO_MAX_DURATION = 60.0    # cap when no record length is set
 WARMUP_TIMEOUT = 3.0        # max wait for transport to reach "playing"
 
-# Post-capture silence trim. The lead is trimmed so the bounce starts on time; the
-# tail only well below audibility, with a hold after the last audible frame and a
-# fade where the cut lands in audio. One shared -36 dBFS threshold used to do both
-# ends, which deleted the quiet half of every decay -- takes measurably ended at
-# exactly -36.0 dBFS, mid-tail.
-TRIM_LEAD_DB = -60.0        # head silence before/below this is removed
-TRIM_LEAD_PREROLL_MS = 0    # kept before the first audible frame (soft attacks)
-TRIM_TAIL_DB = -50.0        # tail silence after/below this is removed
-TRIM_TAIL_HOLD_MS = 25      # offset from TRIM_TAIL_DB position
-TRIM_FADE_MS = 25           # fade applied when the take ends in audible signal
-TRUNCATION_WARN_DB = -45.0  # warn if a take was cut while still this loud, catches
-                            # baked reverb tails
+# Silence trim. Lead and tail use separate thresholds: a shared one cut decays
+# off mid-tail.
+TRIM_LEAD_DB = -60.0        # lead silence below this is removed
+TRIM_LEAD_PREROLL_MS = 0    # kept before the first audible frame
+TRIM_TAIL_DB = -50.0        # tail silence below this is removed
+TRIM_TAIL_HOLD_MS = 25      # kept after the last audible frame
+TRIM_FADE_MS = 25           # fade when a take ends in audible signal
+TRUNCATION_WARN_DB = -45.0  # warn if a take ends louder than this (cut off)
 
-# Container object types we accept as a bounce target.
 CONTAINER_TYPES = {
     "BlendContainer",
     "RandomSequenceContainer",  # Random AND Sequence share this Wwise type
@@ -179,21 +137,21 @@ class Target:
     name: str
     type: str
     path: str
-    parent_id: str                         # parent object id (create/move target)
-    output_bus: str | None                 # original Output Bus id (to restore)
-    override_output: bool                  # original @OverrideOutput (to restore)
-    sources: list[dict] = field(default_factory=list)   # immediate child containers
-    has_infinite_loop: bool = False        # an active Sound or container loops forever
+    parent_id: str
+    output_bus: str | None                 # original, restored in teardown
+    override_output: bool                  # original, restored in teardown
+    sources: list[dict] = field(default_factory=list)   # immediate children
+    has_infinite_loop: bool = False        # an active descendant loops forever
     looping_sources: list[dict] = field(default_factory=list)
-    originals_subfolder: str = ""          # mirrored from an existing sibling sound
-    rerouting_descendants: list[dict] = field(default_factory=list)  # override own output
-    own_volume: float = 0.0                # target's own @Volume (pre-bounce restore)
-    hierarchy_gain: float = 0.0            # sum of Volume+MakeUpGain, target + ancestors
-    volume_chain: list[dict] = field(default_factory=list)  # for logging
-    pre_comp_applied: bool = False         # was the target volume boosted for capture?
-    positioning: dict = field(default_factory=dict)   # original @props (to restore)
-    positioning_applied: bool = False      # was the positioning neutralized?
-    positioning_descendants: list[dict] = field(default_factory=list)  # override their own
+    originals_subfolder: str = ""
+    rerouting_descendants: list[dict] = field(default_factory=list)
+    own_volume: float = 0.0
+    hierarchy_gain: float = 0.0            # Volume + MakeUpGain, target + ancestors
+    volume_chain: list[dict] = field(default_factory=list)
+    pre_comp_applied: bool = False
+    positioning: dict = field(default_factory=dict)   # original, restored in teardown
+    positioning_applied: bool = False
+    positioning_descendants: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -201,9 +159,9 @@ class RunOptions:
     variations: int
     record_length: float | None            # None => auto-stop on idle
     dry_run: bool
-    comp_as_makeup: bool = False           # apply hierarchy-gain comp as
-    #                                        Make-Up Gain on _COMP (post-bounce),
-    #                                        instead of the pre-bounce Voice boost
+    comp_as_makeup: bool = False           # compensate as Make-Up Gain on _COMP
+    loop_mode: str = DEFAULT_LOOP_MODE     # "container" | "source"
+    xfade: float = 0.0                     # loop crossfade, seconds; 0 = off
 
 
 # ---------------------------------------------------------------------------
@@ -229,28 +187,22 @@ def get_selected(client: WaapiClient) -> str | None:
     return objs[0]["id"] if objs else None
 
 
-# Looping lives under different property names depending on object type:
-#   Sound                   -> IsLoopingEnabled / IsLoopingInfinite / LoopCount
-#   RandomSequenceContainer -> PlayMechanismLoop / PlayMechanismInfiniteOrNumberOfLoops
-#                              / PlayMechanismLoopCount, and the Loop only takes
-#                              effect in Continuous play mode (StepOrContinuous = 0).
-#                              In Step mode Wwise greys the Loop checkbox out.
-# Blend/Switch containers and Actor-Mixers have no loop setting of their own.
+# Sounds and Random/Sequence containers store looping under different names; a
+# container's Loop only applies in Continuous mode. Other types can't loop.
 SOUND_LOOP_FIELDS = ["@IsLoopingEnabled", "@IsLoopingInfinite", "@LoopCount"]
 CONTAINER_LOOP_FIELDS = [
     "@PlayMechanismStepOrContinuous",        # 0 = Continuous, 1 = Step
     "@PlayMechanismLoop",
-    "@PlayMechanismInfiniteOrNumberOfLoops",  # 0 = Infinite, 1 = No. of loops
+    "@PlayMechanismInfiniteOrNumberOfLoops",  # 1 = Infinite, 0 = No. of loops
     "@PlayMechanismLoopCount",
 ]
 PLAY_MODE_CONTINUOUS = 0
-LOOP_MODE_INFINITE = 0
+TRANSITION_XFADE_AMP = 0                   # PlayMechanismSpecialTransitionsType
+LOOP_MODE_INFINITE = 1                     # per getPropertyInfo, not 0
 
 
 def _loop_info(o: dict) -> dict | None:
-    """Normalize an object's loop settings into {"_infinite", "_loop_count"}.
-    Returns None when the object does not loop (or cannot, e.g. a Step-mode
-    container whose Loop box is ticked but inactive)."""
+    """{"_infinite", "_loop_count"} for an object that loops, else None."""
     if o.get("type") == "Sound":
         if not o.get("@IsLoopingEnabled"):
             return None
@@ -260,7 +212,7 @@ def _loop_info(o: dict) -> dict | None:
         if not o.get("@PlayMechanismLoop"):
             return None
         if o.get("@PlayMechanismStepOrContinuous") != PLAY_MODE_CONTINUOUS:
-            return None                     # Step mode: Loop is ignored by Wwise
+            return None                     # Step mode ignores Loop
         return {"_infinite": (o.get("@PlayMechanismInfiniteOrNumberOfLoops")
                               == LOOP_MODE_INFINITE),
                 "_loop_count": o.get("@PlayMechanismLoopCount")}
@@ -303,26 +255,16 @@ def resolve_target(client: WaapiClient, target_id: str | None) -> Target:
         override_output=bool(row.get("@OverrideOutput")),
     )
 
-    # Every immediate child -- containers AND loose Sounds -- is a "source" that
-    # will be bounced and then disabled. A loose Sound routes through the target's
-    # (rerouted) output like any layer, so it IS captured; leaving it live would
-    # play it a second time on top of the comp.
+    # Every child, loose Sounds included, is captured and then disabled.
     tgt.sources = waql(
         client,
         f'$ "{target_id}" select children',
         ["id", "name", "type", "path"],
     )
 
-    # Looping-source detection. Only an ACTIVE, INFINITELY-looping source needs a
-    # record-length cap (it never ends -> no natural stop point). A source is
-    # active only if it will actually play: its own Inclusion AND every ancestor's
-    # Inclusion up to the target are true. A disabled/excluded (Inclusion=false)
-    # container is silent in transport audition, so its (even infinite) loops must
-    # be ignored. Finite loops (IsLoopingInfinite=false) and one-shots play out and
-    # auto-stop, so they must NOT be capped. Discriminator = the infinite flag
-    # (NOT the loop count). Walk the subtree with inclusion + parent to judge activity.
-    # Sounds and Random/Sequence containers store looping under DIFFERENT property
-    # names, so both sets are requested; _loop_info() folds them into one shape.
+    # Only an active infinite loop needs a record length; finite loops and
+    # one-shots end on their own. Active = it and every ancestor up to the target
+    # are included (excluded objects are silent in the transport).
     subtree = waql(
         client,
         f'$ "{target_id}" select this, descendants',
@@ -333,9 +275,9 @@ def resolve_target(client: WaapiClient, target_id: str | None) -> Target:
 
     def _active(oid: str) -> bool:
         o = by_id.get(oid)
-        if o is None:                       # walked above the target's subtree
+        if o is None:                       # above the target
             return True
-        if o.get("@Inclusion") is False:    # this node (or an ancestor) is excluded
+        if o.get("@Inclusion") is False:
             return False
         if oid == target_id:
             return True
@@ -351,29 +293,21 @@ def resolve_target(client: WaapiClient, target_id: str | None) -> Target:
         s["_active"] and s["_infinite"] for s in tgt.looping_sources
     )
 
-    # Descendants that override their own Output Bus route straight to that bus,
-    # bypassing the target's (rerouted) output — so they are NOT captured. Flag
-    # them so the user knows those layers will be missing from the bounce.
+    # These bypass the capture bus, so they're missing from the bounce (warned).
     tgt.rerouting_descendants = waql(
         client,
         f'$ "{target_id}" select descendants where @OverrideOutput = true',
         ["id", "name", "type", "@OutputBus"],
     )
 
-    # Descendants that override positioning keep their OWN attenuation and
-    # spatialization no matter what we do to the target, so they bake it into the
-    # bounce. We don't touch them (that would multiply the restore surface) -- we
-    # say so, like the output-bus override warning above.
+    # These keep their own positioning, baked into the bounce (warned, not touched).
     tgt.positioning_descendants = waql(
         client,
         f'$ "{target_id}" select descendants where @OverridePositioning = true',
         ["id", "name", "type", "@EnableAttenuation", "@Attenuation"],
     )
 
-    # Trace the target + ancestors and sum the per-voice hierarchy gain (Voice
-    # Volume + Make-Up Gain). This is baked into the bounce and re-applied when
-    # the _COMP is re-imported under the same hierarchy, so the tool compensates
-    # by its negative. WorkUnits/Folders carry no such gain (return None -> 0).
+    # Gain to compensate (see VOLUME_COMPENSATION). Work Units/Folders return None.
     tgt.volume_chain = waql(
         client,
         f'$ "{target_id}" select this, ancestors',
@@ -385,15 +319,13 @@ def resolve_target(client: WaapiClient, target_id: str | None) -> Target:
     )
     tgt.own_volume = row.get("@Volume") or 0.0
 
-    # Snapshot the positioning we are about to flatten for the capture, so teardown
-    # can write back whatever combination of override/enabled it was in.
+    # Snapshot for teardown.
     tgt.positioning = {
         p: row.get(f"@{p}")
         for p in ("OverridePositioning", *POSITIONING_CAPTURE_VALUES)
     }
 
-    # Mirror the Originals subfolder from an existing descendant Sound so the
-    # baked WAVs land next to the sources they replace.
+    # Takes land in the same Originals subfolder as the sources they replace.
     tgt.originals_subfolder = _derive_originals_subfolder(client, target_id)
     return tgt
 
@@ -411,7 +343,7 @@ def _derive_originals_subfolder(client: WaapiClient, target_id: str) -> str:
             m = re.search(r"[/\\]Originals[/\\]SFX[/\\](.*)[/\\][^/\\]+$", p)
             if m:
                 return m.group(1).replace("\\", "/")
-    return ""  # import will place at Originals/SFX root
+    return ""  # Originals/SFX root
 
 
 # ---------------------------------------------------------------------------
@@ -420,15 +352,12 @@ def _derive_originals_subfolder(client: WaapiClient, target_id: str) -> str:
 
 @dataclass
 class CaptureRig:
-    bus_id: str        # the pre-made capture bus (NOT deleted in teardown)
-    shareset_id: str   # the Recorder ShareSet on that bus
+    bus_id: str
+    shareset_id: str
 
 
 def build_capture_rig(client: WaapiClient, tgt: Target) -> CaptureRig:
-    """Route the target's output to the pre-made capture bus (Recorder-only) so
-    we record the container's blended output in isolation from the wider mix.
-    The bus + Recorder ShareSet are created once by hand (see README) because a
-    WAAPI-created bus does not engage Wwise's live audio render."""
+    """Reroute the target to the capture bus, isolating it from the wider mix."""
     bus_rows = waql(
         client,
         f'$ from type Bus where name = "{CAPTURE_BUS_NAME}"',
@@ -440,9 +369,7 @@ def build_capture_rig(client: WaapiClient, tgt: Target) -> CaptureRig:
             "Create it once (see README 'One-time setup'): an Audio Bus under the "
             "Master Audio Bus, with the Recorder ShareSet as its only effect."
         )
-    # Found by NAME, so the bus can live anywhere in the Master-Mixer hierarchy
-    # (relocation-safe). Bus names aren't required unique, though, so if a move or
-    # duplicate left more than one, don't silently pick one — say which we used.
+    # Names needn't be unique: say which one is used.
     if len(bus_rows) > 1:
         chosen = bus_rows[0].get("path", bus_rows[0]["id"])
         others = ", ".join(b.get("path", b["id"]) for b in bus_rows[1:])
@@ -459,7 +386,6 @@ def build_capture_rig(client: WaapiClient, tgt: Target) -> CaptureRig:
             "ShareSet under Effects, then rerun."
         )
 
-    # Reroute the target to the capture bus (originals already saved on tgt).
     client.call("ak.wwise.core.object.setProperty",
                 {"object": tgt.id, "property": "OverrideOutput", "value": True})
     client.call("ak.wwise.core.object.setReference",
@@ -470,8 +396,7 @@ def build_capture_rig(client: WaapiClient, tgt: Target) -> CaptureRig:
 
 
 def _find_recorder_shareset(client: WaapiClient) -> str | None:
-    """Find the Recorder ShareSet by NAME (relocation-safe: it can live in any
-    Effects Work Unit). Warns if the name is ambiguous, mirroring the bus lookup."""
+    """Recorder ShareSet id by name; warns if the name is ambiguous."""
     rows = waql(client,
                 f'$ from type Effect where name = "{RECORDER_SHARESET_NAME}"',
                 ["id", "name", "path"])
@@ -493,7 +418,7 @@ def _arm_recorder(client: WaapiClient, rig: CaptureRig) -> None:
 
 
 def _flush_recorder(client: WaapiClient, rig: CaptureRig) -> None:
-    """Bypass the capture bus effect to finalize the current take's file."""
+    """Bypassing the bus effect finalizes the current take's file."""
     client.call("ak.wwise.core.object.setProperty",
                 {"object": rig.bus_id, "property": BUS_BYPASS_PROPERTY,
                  "value": True})
@@ -521,15 +446,14 @@ def capture_takes(client: WaapiClient, tgt: Target, rig: CaptureRig,
     take_files: list[str] = []
     try:
         for i in range(1, opts.variations + 1):
-            # A lone take is imported as a Sound directly under the target, so
-            # its stem becomes that object's name -- no "_01" on a single bounce.
+            # A single take becomes a Sound named after the stem: no "_01".
             stem = (f"{safe}{COMP_SUFFIX}" if opts.variations == 1
                     else f"{safe}{COMP_SUFFIX}_{i:02d}")
             out = os.path.join(SCRATCH_DIR, f"{stem}.wav")
             if os.path.exists(out):
                 os.remove(out)
             _set_recorder_output(client, rig, out)
-            _arm_recorder(client, rig)                        # bypass off
+            _arm_recorder(client, rig)
 
             log(f"Take {i}/{opts.variations} -> {os.path.basename(out)}")
             client.call("ak.wwise.core.transport.executeAction",
@@ -538,7 +462,7 @@ def capture_takes(client: WaapiClient, tgt: Target, rig: CaptureRig,
             client.call("ak.wwise.core.transport.executeAction",
                         {"transport": transport_id, "action": "stop"})
 
-            _flush_recorder(client, rig)                      # bypass on -> flush
+            _flush_recorder(client, rig)
             time.sleep(INTER_TAKE_PAUSE)
 
             if os.path.exists(out):
@@ -553,19 +477,14 @@ def capture_takes(client: WaapiClient, tgt: Target, rig: CaptureRig,
 
 
 def _wait_for_take(client: WaapiClient, transport_id: str, opts: RunOptions) -> None:
-    """Record until the take plays out — one-shots and finite loops end naturally
-    (transport goes idle) and get their tail. `record_length` (given only when an
-    infinite loop is present) is a CAP, not a fixed duration: content that finishes
-    before it still stops at idle, so non-looping layers are never cut short. With
-    no record_length, AUTO_MAX_DURATION is the safety cap."""
+    """Record until the transport goes idle (plus IDLE_TAIL) or the cap is hit:
+    record_length when set, else AUTO_MAX_DURATION."""
     cap = opts.record_length if opts.record_length is not None else AUTO_MAX_DURATION
     start = time.monotonic()
-    # Wait until it actually starts...
     while time.monotonic() - start < WARMUP_TIMEOUT:
         if _state(client, transport_id) == "playing":
             break
         time.sleep(TRANSPORT_POLL)
-    # ...then until it plays out (idle) or we hit the cap.
     play_start = time.monotonic()
     reached_idle = False
     while time.monotonic() - play_start < cap:
@@ -573,7 +492,7 @@ def _wait_for_take(client: WaapiClient, transport_id: str, opts: RunOptions) -> 
             reached_idle = True
             break
         time.sleep(TRANSPORT_POLL)
-    if reached_idle:                       # natural end -> keep the tail
+    if reached_idle:
         time.sleep(IDLE_TAIL)
 
 
@@ -584,14 +503,12 @@ def _state(client: WaapiClient, transport_id: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Import  ->  new comped Random container
+# Import
 # ---------------------------------------------------------------------------
 
 def import_takes(client: WaapiClient, tgt: Target, take_files: list[str]) -> str:
-    """Import the takes and return the id of the object that carries the bounce.
-    Several takes go into a new "<Name>_COMP" Random container; a single take has
-    nothing to randomize between, so the Sound is imported straight under the
-    target instead -- a sibling of the PRECOMP container."""
+    """Import into "<Name>_COMP" (a single take: a Sound under the target).
+    Returns the comp object's id."""
     single = len(take_files) == 1
     comp = f"{_safe_name(tgt.name)}{COMP_SUFFIX}"
     subfolder = tgt.originals_subfolder or _safe_name(tgt.name)
@@ -599,7 +516,7 @@ def import_takes(client: WaapiClient, tgt: Target, take_files: list[str]) -> str
     for wav in take_files:
         stem = os.path.splitext(os.path.basename(wav))[0]
         if single:
-            comp = stem                    # the Sound itself is the comp object
+            comp = stem
         imports.append({
             "audioFile": wav,
             "objectPath": (
@@ -622,22 +539,139 @@ def import_takes(client: WaapiClient, tgt: Target, take_files: list[str]) -> str
 
 
 # ---------------------------------------------------------------------------
+# Looping  (infinite-loop bounces only)
+# ---------------------------------------------------------------------------
+
+def max_xfade(loop_length: float) -> float:
+    """Longest crossfade a take supports: it overlaps both ends, so half."""
+    return max(0.0, loop_length / 2.0)
+
+
+def _wav_duration(path: str) -> float:
+    """WAV length in seconds from the RIFF chunks (`wave` rejects float WAVs)."""
+    import struct
+    with open(path, "rb") as f:
+        if f.read(12)[8:12] != b"WAVE":
+            raise ValueError("not a WAV file")
+        byte_rate = data_len = None
+        while byte_rate is None or data_len is None:
+            head = f.read(8)
+            if len(head) < 8:
+                break
+            cid, size = head[:4], struct.unpack("<I", head[4:])[0]
+            if cid == b"fmt ":
+                byte_rate = struct.unpack("<I", f.read(size)[8:12])[0]
+                if size % 2:
+                    f.read(1)
+            elif cid == b"data":
+                data_len = size
+            else:
+                f.seek(size + (size % 2), 1)
+    if not byte_rate or data_len is None:
+        raise ValueError("missing fmt/data chunk")
+    return data_len / byte_rate
+
+
+def _set(client: WaapiClient, obj: str, prop: str, value) -> None:
+    client.call("ak.wwise.core.object.setProperty",
+                {"object": obj, "property": prop, "value": value})
+
+
+def apply_loop_settings(client: WaapiClient, comp_id: str, tgt: Target,
+                        opts: RunOptions, take_files: list[str]) -> None:
+    """Make the bounce loop as opts.loop_mode says (see DEFAULT_LOOP_MODE)."""
+    if not tgt.has_infinite_loop or not comp_id:
+        return
+
+    durations = {}
+    for f in take_files:
+        try:
+            durations[os.path.splitext(os.path.basename(f))[0]] = _wav_duration(f)
+        except Exception as e:
+            log(f"  (could not read the length of {os.path.basename(f)}: {e})")
+
+    mode = opts.loop_mode
+    if mode == "container" and len(take_files) == 1:
+        log("Looping: a single take has no container to loop -- "
+            "looping the take itself instead")
+        mode = "source"
+
+    xfade = opts.xfade
+    if xfade > 0 and durations:
+        limit = max_xfade(min(durations.values()))
+        if xfade > limit:
+            log(f"  WARNING: a {xfade:g}s crossfade doesn't fit the shortest take "
+                f"({min(durations.values()):.3f}s after trimming); using "
+                f"{limit:.3f}s")
+            xfade = limit
+
+    takes = waql(
+        client,
+        f'$ "{comp_id}" select this, descendants where type = "Sound"',
+        ["id", "name"],
+    )
+
+    if mode == "container":
+        for take in takes:
+            _set(client, take["id"], "IsLoopingEnabled", False)
+        for prop, value in (
+                ("PlayMechanismStepOrContinuous", PLAY_MODE_CONTINUOUS),
+                ("PlayMechanismLoop", True),
+                ("PlayMechanismInfiniteOrNumberOfLoops", LOOP_MODE_INFINITE),
+                ("PlayMechanismSpecialTransitions", xfade > 0)):
+            _set(client, comp_id, prop, value)
+        if xfade > 0:
+            _set(client, comp_id, "PlayMechanismSpecialTransitionsType",
+                 TRANSITION_XFADE_AMP)
+            _set(client, comp_id, "PlayMechanismSpecialTransitionsValue",
+                 round(xfade, 3))
+        log("Looping: the comp container loops infinitely (Continuous)"
+            + (f" with a {xfade:g}s crossfade" if xfade > 0 else ""))
+        return
+
+    # "source"
+    for take in takes:
+        _set(client, take["id"], "IsLoopingEnabled", True)
+        _set(client, take["id"], "IsLoopingInfinite", True)
+    if xfade > 0:
+        # Loop points half a crossfade in from each end. Seconds, but
+        # CrossfadeDuration is in ms.
+        sources = waql(
+            client,
+            f'$ "{comp_id}" select this, descendants '
+            f'where type = "AudioFileSource"',
+            ["id", "name", "parent"],
+        )
+        for src in sources:
+            parent = (src.get("parent") or {}).get("name", "")
+            length = durations.get(src["name"], durations.get(parent))
+            if length is None:
+                log(f"  WARNING: no take length for '{src['name']}'; "
+                    f"left without a loop crossfade")
+                continue
+            xf = min(xfade, max_xfade(length))
+            for prop, value in (("OverrideWavLoop", True),
+                                ("LoopBegin", round(xf / 2, 5)),
+                                ("LoopEnd", round(length - xf / 2, 5)),
+                                ("CrossfadeDuration", round(xf * 1000, 3))):
+                _set(client, src["id"], prop, value)
+    log(f"Looping: set {len(takes)} take(s) to loop infinitely"
+        + (f" with a {xfade:g}s loop crossfade" if xfade > 0 else ""))
+
+
+# ---------------------------------------------------------------------------
 # Hierarchy voice-gain compensation  (see VOLUME_COMPENSATION in CONFIG)
 # ---------------------------------------------------------------------------
 
 def _compensation(tgt: Target) -> float:
-    """dB to add so the re-imported comp plays at the original level: the negative
-    of the summed hierarchy voice gain (Volume + Make-Up Gain, target+ancestors),
-    which the bounce bakes in and the re-import re-applies."""
+    """dB that cancels the baked-in hierarchy gain."""
     return -tgt.hierarchy_gain
 
 
 def apply_positioning_neutralization(client: WaapiClient, tgt: Target) -> None:
-    """Override the target's positioning and flatten it (attenuation off, no 3D) so
-    the capture is dry. teardown() restores the snapshot taken in resolve_target().
-    The override flag goes on FIRST so the value writes land on the target's own
-    storage rather than being inherited, and `positioning_applied` is set the moment
-    it succeeds -- a failure half way through still gets a full restore."""
+    """Flatten the target's positioning for the capture. The override goes on
+    first so the values land on the target itself, and positioning_applied is set
+    right after, so a later failure still gets a full restore."""
     if not NEUTRALIZE_POSITIONING or not tgt.positioning:
         return
     client.call("ak.wwise.core.object.setProperty",
@@ -649,8 +683,7 @@ def apply_positioning_neutralization(client: WaapiClient, tgt: Target) -> None:
             client.call("ak.wwise.core.object.setProperty",
                         {"object": tgt.id, "property": prop, "value": value})
         except Exception as e:
-            # An ActorMixer target, or a later Wwise version, may not carry every
-            # property -- skip it rather than abort the bounce.
+            # Not every type/version has every property.
             log(f"WARNING: could not set {prop} for the capture: {e}")
     was = ", ".join(f"{p}={tgt.positioning.get(p)}" for p in tgt.positioning)
     log(f"Positioning neutralized for capture (was {was})")
@@ -658,9 +691,7 @@ def apply_positioning_neutralization(client: WaapiClient, tgt: Target) -> None:
 
 def apply_pre_bounce_compensation(client: WaapiClient, tgt: Target,
                                   opts: "RunOptions") -> None:
-    """"pre" mode: temporarily boost the target's Voice Volume so the recording
-    excludes the inherited gain (teardown restores it). Skipped when the user
-    asked to apply the compensation post-bounce as Make-Up Gain instead."""
+    """"pre" mode: boost the target's Voice Volume (teardown restores it)."""
     comp = _compensation(tgt)
     if opts.comp_as_makeup or VOLUME_COMPENSATION != "pre" or abs(comp) < 1e-6:
         return
@@ -674,10 +705,8 @@ def apply_pre_bounce_compensation(client: WaapiClient, tgt: Target,
 
 def apply_post_import_compensation(client: WaapiClient, comp_id: str,
                                    tgt: Target, opts: "RunOptions") -> None:
-    """Post-import compensation on the _COMP container. Recording stays at natural
-    level (never clips). Applied as Make-Up Gain when the user ticked the option
-    (`opts.comp_as_makeup`, overrides the config mode), otherwise as Voice Volume
-    only when VOLUME_COMPENSATION == "post"."""
+    """Compensate on _COMP: Make-Up Gain if comp_as_makeup, else Voice Volume in
+    "post" mode."""
     comp = _compensation(tgt)
     if abs(comp) < 1e-6 or not comp_id:
         return
@@ -696,16 +725,12 @@ def apply_post_import_compensation(client: WaapiClient, comp_id: str,
 
 
 # ---------------------------------------------------------------------------
-# Disable originals  ->  move into a disabled PRECOMP container inside the target
+# Disable originals
 # ---------------------------------------------------------------------------
 
 def disable_sources(client: WaapiClient, tgt: Target) -> None:
-    """Group the bounced source layers into a `PRECOMP_NAME` container created
-    INSIDE the target, and set its Inclusion=false — so they leave the target's
-    live structure and drop out of SoundBanks (Inclusion is hierarchical, so one
-    flag covers them all), while staying in the project as an editable backup.
-    A container (not a Folder) is used because a Folder can't nest inside a
-    playback container and Wwise would relocate it outside the target."""
+    """Move the sources into an excluded PRECOMP_NAME container inside the target.
+    A container, because a Folder can't nest inside one."""
     if not tgt.sources:
         log("No source layers to disable.")
         return
@@ -723,8 +748,7 @@ def disable_sources(client: WaapiClient, tgt: Target) -> None:
                     {"object": src["id"], "parent": precomp_id})
         log(f"Moved source '{src['name']}' -> {PRECOMP_NAME}")
 
-    # Exclude the whole PRECOMP container from SoundBanks (property confirmed live
-    # as "Inclusion"; hierarchical, so descendants are excluded too).
+    # Inclusion is hierarchical: this excludes everything inside.
     client.call("ak.wwise.core.object.setProperty",
                 {"object": precomp_id, "property": "Inclusion", "value": False})
     log(f"Set {PRECOMP_NAME} Inclusion = false")
@@ -735,7 +759,6 @@ def disable_sources(client: WaapiClient, tgt: Target) -> None:
 # ---------------------------------------------------------------------------
 
 def teardown(client: WaapiClient, tgt: Target, rig: CaptureRig | None) -> None:
-    # Restore the target's Voice Volume if pre-bounce compensation boosted it.
     if tgt is not None and tgt.pre_comp_applied:
         try:
             client.call("ak.wwise.core.object.setProperty",
@@ -744,10 +767,7 @@ def teardown(client: WaapiClient, tgt: Target, rig: CaptureRig | None) -> None:
             log(f"Restored target Voice Volume ({tgt.own_volume:+.2f} dB)")
         except Exception as e:
             log(f"WARNING: could not restore target Voice Volume: {e}")
-    # Restore the positioning we flattened for the capture. Values first, while
-    # OverridePositioning is still on so they land on the target's own storage;
-    # the override flag goes back last. If it was originally off, the values are
-    # inert once it is off again -- so a failed value restore changes nothing.
+    # Values first, while the override is still on; the override flag last.
     if tgt is not None and tgt.positioning_applied:
         for prop in list(POSITIONING_CAPTURE_VALUES) + ["OverridePositioning"]:
             try:
@@ -759,8 +779,7 @@ def teardown(client: WaapiClient, tgt: Target, rig: CaptureRig | None) -> None:
         log("Restored target positioning")
     if rig is None:
         return
-    # Restore the target's original routing (order: set bus while overriding,
-    # then restore the original override flag so no dangling ref remains).
+    # Bus first, while overriding; then the original override flag.
     try:
         if tgt.output_bus:
             client.call("ak.wwise.core.object.setReference",
@@ -772,8 +791,7 @@ def teardown(client: WaapiClient, tgt: Target, rig: CaptureRig | None) -> None:
         log("Restored target routing")
     except Exception as e:
         log(f"WARNING: could not fully restore routing: {e}")
-    # Leave the capture bus effect un-bypassed (its idle default). The capture
-    # bus is a permanent one-time-setup object and is NOT deleted.
+    # Leave the capture bus effect un-bypassed (its idle state).
     try:
         client.call("ak.wwise.core.object.setProperty",
                     {"object": rig.bus_id, "property": BUS_BYPASS_PROPERTY,
@@ -791,8 +809,7 @@ def _safe_name(name: str) -> str:
 
 
 def _read_wav16(path: str):
-    """Read a WAV as (params, array('h')). The sample array is None for anything
-    that isn't 16-bit -- the only width handled here (stdlib only, no numpy)."""
+    """(params, array('h')); the array is None unless the WAV is 16-bit."""
     with wave.open(path, "rb") as w:
         params = w.getparams()
         frames = w.readframes(w.getnframes())
@@ -813,8 +830,7 @@ def _db_to_sample(db: float) -> int:
 
 
 def _end_level_db(path: str, ms: int = 10) -> float:
-    """Peak level of a take's last `ms`, in dBFS. Loud means the recording stopped
-    while the sound was still going."""
+    """Peak dBFS of the last `ms`."""
     params, a = _read_wav16(path)
     if not a:
         return -99.0
@@ -824,8 +840,7 @@ def _end_level_db(path: str, ms: int = 10) -> float:
 
 
 def _warn_if_truncated(path: str, take: int) -> None:
-    """Flag a take that was still sounding when the recording stopped -- i.e. the
-    capture cut it, which no amount of trimming can put back."""
+    """Warn when a take was still sounding when the recording stopped."""
     try:
         end_db = _end_level_db(path)
     except Exception:
@@ -837,9 +852,7 @@ def _warn_if_truncated(path: str, take: int) -> None:
 
 
 def _trim_wavs(files: list[str]) -> None:
-    """Best-effort silence trim: lead below TRIM_LEAD_DB, tail below TRIM_TAIL_DB
-    with TRIM_TAIL_HOLD_MS kept after the last audible frame, plus a fade where the
-    take ends in audible signal. 16-bit only; anything else is logged and skipped."""
+    """Best-effort silence trim (see TRIM_*). 16-bit only."""
     for f in files:
         try:
             _trim_one(f)
@@ -863,21 +876,17 @@ def _trim_one(path: str) -> None:
     first = 0
     while first < n and max(abs(a[first * ch + c]) for c in range(ch)) < lead_thresh:
         first += 1
-    if first >= n:                      # wholly silent take -- leave it alone
+    if first >= n:                      # all silent
         return
     last = n - 1
     while last > first and max(abs(a[last * ch + c]) for c in range(ch)) < tail_thresh:
         last -= 1
 
-    # Keep a little before the first audible frame (soft attacks) and a hold after
-    # the last one, so a decay is never cut at the point it drops below threshold.
     first = max(0, first - int(sr * TRIM_LEAD_PREROLL_MS / 1000))
     last = min(n - 1, last + int(sr * TRIM_TAIL_HOLD_MS / 1000))
     sliced = a[first * ch:(last + 1) * ch]
 
-    # The take ends in audible signal -- either the hold ran past the end of the
-    # file (the capture itself cut it) or the tail is still ringing. Fade the last
-    # few ms rather than leaving a click in the imported file.
+    # Ends in audible signal: fade out rather than click.
     ends_hot = max(abs(sliced[len(sliced) - ch + c]) for c in range(ch)) >= tail_thresh
     if first == 0 and last == n - 1 and not ends_hot:
         return
@@ -895,7 +904,7 @@ def _trim_one(path: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# UI  (tiny tkinter prompt; falls back to CLI args in --no-gui)
+# UI  (CLI args only with --no-gui)
 # ---------------------------------------------------------------------------
 
 def prompt_options(tgt: Target, args) -> RunOptions:
@@ -906,8 +915,13 @@ def prompt_options(tgt: Target, args) -> RunOptions:
                 "Target has an infinitely-looping source; pass --record-length "
                 "SECONDS"
             )
+        xfade = max(0.0, args.xfade) if tgt.has_infinite_loop else 0.0
+        if xfade > max_xfade(rec_len or 0.0):
+            raise SystemExit(
+                f"--xfade {xfade:g}s is too long for a {rec_len:g}s record "
+                f"length (max {max_xfade(rec_len):g}s)")
         return RunOptions(args.variations, rec_len, args.dry_run,
-                          args.comp_makeup)
+                          args.comp_makeup, args.loop_mode, xfade)
 
     import tkinter as tk
     from tkinter import ttk
@@ -933,12 +947,41 @@ def prompt_options(tgt: Target, args) -> RunOptions:
         ttk.Entry(frm, textvariable=rec_var, width=8).grid(
             column=1, row=2, sticky="w")
 
+    loop_mode = tk.StringVar(value=args.loop_mode)
+    xfade_on = tk.BooleanVar(value=args.xfade > 0)
+    xfade_var = tk.StringVar(value=f"{args.xfade if args.xfade > 0 else DEFAULT_XFADE:g}")
+    xfade_hint = tk.StringVar()
+    if tgt.has_infinite_loop:
+        lf = ttk.LabelFrame(frm, text="Bounced loop", padding=(8, 4))
+        lf.grid(column=0, row=3, columnspan=2, sticky="ew", pady=(8, 0))
+        ttk.Radiobutton(lf, text="Container loops (takes play through, Continuous)",
+                        variable=loop_mode, value="container").grid(
+                            column=0, row=0, columnspan=3, sticky="w")
+        ttk.Radiobutton(lf, text="Sources loop (each take loops on its own)",
+                        variable=loop_mode, value="source").grid(
+                            column=0, row=1, columnspan=3, sticky="w")
+        ttk.Checkbutton(lf, text="Crossfade (s):", variable=xfade_on).grid(
+            column=0, row=2, sticky="w", pady=(4, 0))
+        xf_entry = ttk.Entry(lf, textvariable=xfade_var, width=8)
+        xf_entry.grid(column=1, row=2, sticky="w", pady=(4, 0))
+        ttk.Label(lf, textvariable=xfade_hint, foreground="#666").grid(
+            column=2, row=2, sticky="w", padx=(6, 0), pady=(4, 0))
+
+        def _refresh(*_):
+            xf_entry.configure(state="normal" if xfade_on.get() else "disabled")
+            try:
+                xfade_hint.set(f"max {max_xfade(float(rec_var.get())):g}s")
+            except ValueError:
+                xfade_hint.set("")
+        for v in (rec_var, xfade_on):
+            v.trace_add("write", _refresh)
+        _refresh()
+
     dry = tk.BooleanVar(value=args.dry_run)
     ttk.Checkbutton(frm, text="Test Run (don't collect originals)", variable=dry).grid(
-        column=0, row=3, columnspan=2, sticky="w", pady=(8, 0))
+        column=0, row=4, columnspan=2, sticky="w", pady=(8, 0))
 
-    # Optional: apply the hierarchy-gain compensation post-bounce as Make-Up Gain
-    # on the _COMP container. Only offered when there IS inherited gain to cancel.
+    # Only offered when there's inherited gain.
     comp = _compensation(tgt)
     makeup = tk.BooleanVar(value=args.comp_makeup)
     if VOLUME_COMPENSATION != "off" and abs(comp) > 1e-6:
@@ -947,7 +990,7 @@ def prompt_options(tgt: Target, args) -> RunOptions:
             text=(f"Post-bounce gain compensation "
                   f"({comp:+.2f} dB)"),
             variable=makeup,
-        ).grid(column=0, row=4, columnspan=2, sticky="w", pady=(4, 0))
+        ).grid(column=0, row=5, columnspan=2, sticky="w", pady=(4, 0))
 
     if tgt.rerouting_descendants:
         names = "\n".join(f"  • {d['name']}" for d in tgt.rerouting_descendants[:6])
@@ -957,7 +1000,7 @@ def prompt_options(tgt: Target, args) -> RunOptions:
             text=(f"⚠ {len(tgt.rerouting_descendants)} descendant(s) override their "
                   f"Output Bus and\nwon't be captured (they route elsewhere):\n"
                   f"{names}{more}"))
-        warn.grid(column=0, row=5, columnspan=2, sticky="w", pady=(8, 0))
+        warn.grid(column=0, row=6, columnspan=2, sticky="w", pady=(8, 0))
 
     if NEUTRALIZE_POSITIONING and tgt.positioning_descendants:
         names = "\n".join(f"  • {d['name']}"
@@ -968,24 +1011,43 @@ def prompt_options(tgt: Target, args) -> RunOptions:
             text=(f"⚠ {len(tgt.positioning_descendants)} descendant(s) override "
                   f"their own Positioning,\nso their attenuation/spatialization IS "
                   f"baked into the bounce:\n{names}{more}"))
-        pos_warn.grid(column=0, row=6, columnspan=2, sticky="w", pady=(8, 0))
+        pos_warn.grid(column=0, row=7, columnspan=2, sticky="w", pady=(8, 0))
 
     def ok():
-        result["variations"] = max(1, int(var_n.get()))
-        result["record_length"] = (
-            float(rec_var.get()) if tgt.has_infinite_loop else None)
+        try:
+            variations = max(1, int(var_n.get()))
+            rec_len = float(rec_var.get()) if tgt.has_infinite_loop else None
+            xfade = (float(xfade_var.get())
+                     if tgt.has_infinite_loop and xfade_on.get() else 0.0)
+        except ValueError:
+            showerror("Bounce Layers", "Variations, record length and crossfade "
+                      "must be numbers.", parent=root)
+            return
+        if rec_len is not None and rec_len <= 0:
+            showerror("Bounce Layers", "Record length must be above 0.",
+                      parent=root)
+            return
+        if xfade < 0 or (rec_len is not None and xfade > max_xfade(rec_len)):
+            showerror("Bounce Layers",
+                      f"A {xfade:g}s crossfade doesn't fit a {rec_len:g}s loop: "
+                      f"it overlaps both ends of each take, so it can be at most "
+                      f"half the record length ({max_xfade(rec_len):g}s).",
+                      parent=root)
+            return
+        result["variations"] = variations
+        result["record_length"] = rec_len
+        result["loop_mode"] = loop_mode.get()
+        result["xfade"] = xfade
         result["dry_run"] = dry.get()
         result["comp_as_makeup"] = makeup.get()
         root.destroy()
 
     def cancel():
-        # Leave `result` empty; the post-mainloop check turns that into a clean
-        # SystemExit. (Raising inside a Tk callback is swallowed by Tk, so don't.)
+        # Empty result -> SystemExit below (Tk swallows raises in callbacks).
         root.destroy()
 
     btns = ttk.Frame(frm)
-    btns.grid(column=0, row=7, columnspan=2, sticky="ew", pady=(12, 0))
-    # "?" help button at the bottom-left; opens the tutorial window.
+    btns.grid(column=0, row=8, columnspan=2, sticky="ew", pady=(12, 0))
     ttk.Button(btns, text="?", width=3,
                command=lambda: _show_help(root, tgt)).grid(
                    column=0, row=0, sticky="w")
@@ -994,10 +1056,8 @@ def prompt_options(tgt: Target, args) -> RunOptions:
     ttk.Button(btns, text="Bounce", command=ok).grid(column=2, row=0, padx=4)
     ttk.Button(btns, text="Cancel", command=cancel).grid(column=3, row=0, padx=4)
     root.bind("<Return>", lambda e: ok())
-    # Closing the window (the "X") is a clean cancel, not an orphaned process.
     root.protocol("WM_DELETE_WINDOW", cancel)
-    # Force the dialog in front of the Wwise window so it can never get lost
-    # behind it (a hidden dialog = a process stuck in mainloop = a wedge).
+    # A dialog hidden behind Wwise leaves the process (and the command) stuck.
     root.attributes("-topmost", True)
     root.lift()
     root.focus_force()
@@ -1007,11 +1067,13 @@ def prompt_options(tgt: Target, args) -> RunOptions:
     if not result:
         raise SystemExit("Cancelled.")
     return RunOptions(result["variations"], result["record_length"],
-                      result["dry_run"], result.get("comp_as_makeup", False))
+                      result["dry_run"], result.get("comp_as_makeup", False),
+                      result.get("loop_mode", DEFAULT_LOOP_MODE),
+                      result.get("xfade", 0.0))
 
 
 # ---------------------------------------------------------------------------
-# Help / tutorial window (opened by the "?" button)
+# Help window ("?" button)
 # ---------------------------------------------------------------------------
 
 def _show_help(parent, tgt: Target) -> None:
@@ -1081,8 +1143,21 @@ def _show_help(parent, tgt: Target) -> None:
     b("How many takes to record. Each play samples the existing Random/Blend "
       "logic, so repeats are possible.")
     h2("Record length (shown only for infinite loops)")
-    b("Set a fixed duration per take. "
+    b("Set a fixed duration per take, so the bounce can loop infinitely like "
+      "the source. "
       "This option is not shown when bouncing one-shots and finite loops.")
+    h2("Bounced loop (shown only for infinite loops)")
+    b(f"Container loops: the \"<Name>{COMP_SUFFIX}\" Random container is set to "
+      "Continuous and loops infinitely, picking a new take each time; the takes "
+      "themselves don't loop. The crossfade becomes an Xfade (amp) transition "
+      "between takes.")
+    b("Sources loop: each take loops on its own and the container stays in "
+      "Step mode. The crossfade becomes the source's loop crossfade, with the "
+      "loop points set half a crossfade in from each end of the take.")
+    b("A single variation has no container, so it always loops the take.")
+    b("The crossfade overlaps both ends of a take, so it can be at most half the "
+      "record length. If silence trimming leaves a take shorter than that, the "
+      "crossfade is shortened to fit and the log says so.")
     h2("Test Run")
     b("Capture and import the takes but skip the collection of the original containers. Recommended "
       "for a test pass, so you can audition the result before committing.")
@@ -1114,19 +1189,15 @@ def _show_help(parent, tgt: Target) -> None:
 # ---------------------------------------------------------------------------
 # Single-instance guard
 # ---------------------------------------------------------------------------
-# A Windows named mutex, owned by the OS and released automatically when this
-# process dies. So even a hard-killed / orphaned run leaves NO stale lock, and a
-# second launch (while a dialog is still open behind Wwise, say) is refused
-# instead of piling up and wedging the Wwise command.
+# A Windows named mutex: released by the OS when the process dies, so a killed
+# run leaves no stale lock.
 
 _SINGLE_INSTANCE_MUTEX = "BounceLayers_SingleInstance_v1"
 
 
 def _acquire_single_instance():
-    """Become the one running instance. Returns an opaque handle on success, or
-    None if another instance already holds the lock. Fails OPEN (returns a truthy
-    sentinel) off Windows or if the guard itself errors — never block the tool
-    over the guard."""
+    """Handle if we're the only instance, None if another holds the lock. Fails
+    open (truthy) off Windows or on error."""
     if os.name != "nt":
         return True
     try:
@@ -1139,11 +1210,11 @@ def _acquire_single_instance():
         ERROR_ALREADY_EXISTS = 183
         handle = kernel32.CreateMutexW(None, False, _SINGLE_INSTANCE_MUTEX)
         if not handle:
-            return True  # couldn't create it -> don't block the run
+            return True
         if kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
-            kernel32.CloseHandle(handle)   # we're the loser; drop our handle
+            kernel32.CloseHandle(handle)
             return None
-        return handle                       # keep alive for the process lifetime
+        return handle                       # held for the process lifetime
     except Exception:
         return True
 
@@ -1183,14 +1254,18 @@ def main() -> int:
     ap.add_argument("--comp-makeup", action="store_true",
                     help="Apply gain compensation post-bounce"
                          "(default is pre-bounce).")
+    ap.add_argument("--loop-mode", choices=["container", "source"],
+                    default=DEFAULT_LOOP_MODE,
+                    help="For infinite loops: loop the _COMP container or each "
+                         "take.")
+    ap.add_argument("--xfade", type=float, default=DEFAULT_XFADE,
+                    help="Loop crossfade in seconds for infinite loops "
+                         "(0 = off).")
     ap.add_argument("--no-gui", action="store_true",
                     help="Skip the tkinter prompt; use CLI args only.")
     ap.add_argument("--url", default=WAAPI_URL)
     args = ap.parse_args()
 
-    # Refuse to start if another run is already going (see the guard above). The
-    # handle is kept in `lock` for the whole process lifetime; the OS releases it
-    # on exit, so there is nothing to clean up.
     lock = _acquire_single_instance()          # noqa: F841 (held, not used)
     if lock is None:
         _notify_already_running(args.no_gui)
@@ -1213,9 +1288,8 @@ def main() -> int:
 
 
 def _run(client: WaapiClient, args) -> int:
-    """Do the bounce with an open WAAPI client. Always restores routing, ends the
-    undo group, and clears scratch WAVs on every exit path — main()'s context
-    manager handles the disconnect."""
+    """Run the bounce; restore, end the undo group and delete scratch WAVs on
+    every exit path."""
     rig = None
     tgt = None
     undo_open = False
@@ -1257,7 +1331,8 @@ def _run(client: WaapiClient, args) -> int:
         opts = prompt_options(tgt, args)
         log(f"Options: variations={opts.variations}, "
             f"record_length={opts.record_length}, dry_run={opts.dry_run}, "
-            f"comp_as_makeup={opts.comp_as_makeup}")
+            f"comp_as_makeup={opts.comp_as_makeup}, "
+            f"loop_mode={opts.loop_mode}, xfade={opts.xfade}")
 
         client.call("ak.wwise.core.undo.beginGroup", {})
         undo_open = True
@@ -1270,6 +1345,7 @@ def _run(client: WaapiClient, args) -> int:
         _trim_wavs(takes)
         comp_id = import_takes(client, tgt, takes)
         apply_post_import_compensation(client, comp_id, tgt, opts)
+        apply_loop_settings(client, comp_id, tgt, opts, takes)
 
         if opts.dry_run:
             log("Dry run: leaving original sources in place.")
@@ -1282,11 +1358,7 @@ def _run(client: WaapiClient, args) -> int:
         log(f"ERROR: {e}")
         rc = 1
     finally:
-        # Always undo whatever we touched on every exit path — a half-restored
-        # project is what leaves Wwise in a stuck state. (main()'s WaapiClient
-        # context manager disconnects the session.)
         _safe_teardown(client, tgt, rig)
-        # Clean up scratch WAVs (originals are now copied into the project).
         for f in takes:
             try:
                 os.remove(f)
@@ -1316,9 +1388,8 @@ def _safe_teardown(client, tgt, rig) -> None:
 
 
 def _clean_guid(s: str | None) -> str | None:
-    """Normalize the target arg. Returns a {GUID}/path, or None to fall back to
-    the current Wwise selection (also when an unsubstituted ${...} token leaks
-    through, or the arg is blank)."""
+    """{GUID} or path, or None (use the selection) when blank or an unsubstituted
+    ${...} token."""
     if not s:
         return None
     s = s.strip().strip('"')
@@ -1329,8 +1400,7 @@ def _clean_guid(s: str | None) -> str | None:
     return s
 
 
-# Entry point. The `if __name__ != '__main__'` guard at the top already aborts an
-# import, so this runs unconditionally.
+# Entry point (imports already aborted at the top).
 _code = main()
 try:
     _TK_ROOT.destroy()
@@ -1341,8 +1411,6 @@ try:
     sys.stderr.flush()
 except Exception:
     pass
-# Hard-exit so a lingering waapi-client or tkinter background thread can NEVER
-# keep this process alive after the work is done — a hung process is exactly
-# what wedges the Wwise command (redirectOutputs waits for it to exit). All
-# cleanup already ran in main()'s finally block, so this is safe.
+# Hard-exit: a lingering background thread would keep the process alive, and
+# Wwise waits for it to exit (redirectOutputs).
 os._exit(_code)
