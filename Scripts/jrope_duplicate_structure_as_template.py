@@ -3,19 +3,26 @@
  * Author: Jesse Rope
  * AI: Claude
  * Wwise: 2025.1.8
- * Script Version: 1.1
+ * Script Version: 1.2
  * About:
-    # Duplicates the selected structure to a destination of your choice with every Sound removed and every
-    # Work Unit recreated as a virtual Folder. The result is an empty template that lives inside existing
-    # Work Units, so it creates no new .wwu files to name and add to source control.
-    # Selected Folders and Work Units are rebuilt (name, notes, colour); everything else is a deep WAAPI copy,
-    # so containers keep their properties, RTPCs, states and references. Work Units nested inside a copied
-    # container (e.g. under an Actor-Mixer) are then swapped for Folders in the copy, deepest first.
+    # Duplicates the selected structure to a destination of your choice with every Sound removed. By default
+    # every Work Unit is recreated as a virtual Folder, so the template lives inside existing Work Units and
+    # creates no new .wwu files to name and add to source control (see WORK_UNIT_MODE below).
+    # Selected Folders and Work Units are rebuilt (name, notes, colour). Containers are deep WAAPI copies, so
+    # they keep their properties, RTPCs, states and references. A container with a Work Unit somewhere inside
+    # it is rebuilt one level at a time instead (new object + Paste Properties + notes, Switch assignments
+    # restored), because copying it would copy the Work Unit too.
+    #
+    # Undo: in Folder mode the whole duplicate is one undo step. Creating or deleting a Work Unit clears
+    # Wwise's undo history, so Work Unit mode can't be undone; it asks before it starts.
  * Changelog:
     # 1.0 - Initial Release
     # 1.1 - Work Units nested under containers are converted to Folders instead of aborting
+    # 1.2 - One undo step for the whole duplicate (nested Work Units are no longer copied then deleted,
+    #       which cleared the undo history). WORK_UNIT_MODE setting to copy Work Units as Work Units.
  * To Do:
     # Only Sound objects are stripped. Music Tracks keep their sources.
+    # Rebuilt Sequence Containers (only those with a Work Unit inside) lose their playlist.
 '''
 
 if __name__ != '__main__':
@@ -23,11 +30,18 @@ if __name__ != '__main__':
     exit(1)
 
 import tkinter
-from tkinter.messagebox import showinfo, showerror
+from tkinter.messagebox import askyesno, showinfo, showerror
 
 from waapi import WaapiClient, CannotConnectToWaapiException
-from jrope_helpers import (parent_guid_of, raise_window, selected_guids, undo_begin,
-                           undo_cancel, undo_end)
+from jrope_helpers import raise_window, selected_guids, undo_begin, undo_cancel, undo_end
+
+# --- User config ---------------------------------------------------------------------------------------
+# What each Work Unit in the selection becomes in the copy:
+#   'folder'   - a virtual Folder with the same name (no new .wwu files). The duplicate is one undo step.
+#   'workunit' - a new Work Unit, its name incremented to stay unique (Foo -> Foo_01). Wwise clears its
+#                undo history whenever a Work Unit is created, so this can't be undone; it asks first.
+WORK_UNIT_MODE = 'folder'
+# ---------------------------------------------------------------------------------------------------------
 
 # Objects that only group things. They are rebuilt as Folders rather than copied, because a deep copy
 # of either would drag any nested Work Units along with it.
@@ -99,8 +113,8 @@ def ask_destination(initial_path):
     return result['value'] or None
 
 
-def create_folder_like(client, source, parent_id, name=None):
-    args = {'parent': parent_id, 'type': 'Folder', 'name': name or source['name'], 'onNameConflict': 'rename'}
+def create_folder_like(client, source, parent_id, object_type='Folder'):
+    args = {'parent': parent_id, 'type': object_type, 'name': source['name'], 'onNameConflict': 'rename'}
     if source.get('notes'):
         args['notes'] = source['notes']
     folder = client.call('ak.wwise.core.object.create', args)
@@ -116,56 +130,54 @@ def create_folder_like(client, source, parent_id, name=None):
     return folder
 
 
+def contains_work_unit(client, source):
+    return bool(query(client, f'from object "{source["id"]}" select descendants where type = "WorkUnit"'))
+
+
 def replicate(client, source, parent_id, made, deep_copies):
     """Rebuilds `source` under `parent_id` and returns the new top object.
     Every object created goes in `made`; deep-copied roots also go in `deep_copies`."""
     if source['type'] in STRUCTURAL_TYPES:
-        folder = create_folder_like(client, source, parent_id)
-        made.append(folder['id'])
+        as_work_unit = source['type'] == 'WorkUnit' and WORK_UNIT_MODE == 'workunit'
+        new = create_folder_like(client, source, parent_id, 'WorkUnit' if as_work_unit else 'Folder')
+        made.append(new['id'])
         for child in query(client, f'from object "{source["id"]}" select children'):
-            replicate(client, child, folder['id'], made, deep_copies)
-        return folder
+            replicate(client, child, new['id'], made, deep_copies)
+        return new
+
+    if WORK_UNIT_MODE == 'folder' and contains_work_unit(client, source):
+        return rebuild_container(client, source, parent_id, made, deep_copies)
 
     copy = client.call('ak.wwise.core.object.copy',
                        {'object': source['id'], 'parent': parent_id, 'onNameConflict': 'rename'})
     made.append(copy['id'])
     deep_copies.append(copy['id'])
-    flatten_work_units(client, source['id'], copy['id'])
     return copy
 
 
-def original_work_units(client, source_id, copy_id):
-    """Maps each copied Work Unit's id to its source object, so the Folder replacing it gets the original
-    name (the copy may have been renamed to dodge a .wwu file-name clash). A copy has the same shape as its
-    source, so the two descendant lists line up; if they somehow don't, the copy's own name is used."""
-    select = 'select descendants'
-    source = query(client, f'from object "{source_id}" {select}')
-    copied = query(client, f'from object "{copy_id}" {select}')
-    if [o['type'] for o in source] != [o['type'] for o in copied]:
-        return {}
-    return {c['id']: s for s, c in zip(source, copied) if c['type'] == 'WorkUnit'}
+def rebuild_container(client, source, parent_id, made, deep_copies):
+    """Copies one container without its children (a deep copy would bring a nested Work Unit along),
+    then replicates the children into it. Sounds are left out rather than copied and stripped."""
+    new = client.call('ak.wwise.core.object.create', {'parent': parent_id, 'type': source['type'],
+                                                       'name': source['name'], 'onNameConflict': 'rename'})
+    made.append(new['id'])
+    client.call('ak.wwise.core.object.pasteProperties', {'source': source['id'], 'targets': [new['id']]})
+    if source.get('notes'):
+        client.call('ak.wwise.core.object.setNotes', {'object': new['id'], 'value': source['notes']})
 
+    copies = {}
+    for child in query(client, f'from object "{source["id"]}" select children'):
+        if child['type'] != STRIPPED_TYPE:
+            copies[child['id']] = replicate(client, child, new['id'], made, deep_copies)['id']
 
-def flatten_work_units(client, source_id, copy_id):
-    """Replaces every Work Unit inside a fresh deep copy with a Folder holding the same children.
-
-    Deepest first: by the time a Work Unit is converted, every Work Unit below it is already a Folder, so
-    its children are only ever moved into a Folder as non-Work-Units. The copied Work Units are deleted
-    before the project is saved, so no .wwu file is left behind."""
-    originals = original_work_units(client, source_id, copy_id)
-    work_units = query(client, f'from object "{copy_id}" select descendants where type = "WorkUnit"')
-    work_units.sort(key=lambda o: o['path'].count('\\'), reverse=True)
-
-    for wu in work_units:
-        original = originals.get(wu['id'], wu)
-        # Temporary name: the Work Unit still occupies the real one until it is deleted.
-        folder = create_folder_like(client, original, parent_guid_of(client, wu['id']),
-                                    name=f'{original["name"]}__template_tmp')
-        for child in query(client, f'from object "{wu["id"]}" select children'):
-            client.call('ak.wwise.core.object.move',
-                        {'object': child['id'], 'parent': folder['id'], 'onNameConflict': 'fail'})
-        client.call('ak.wwise.core.object.delete', {'object': wu['id']})
-        client.call('ak.wwise.core.object.setName', {'object': folder['id'], 'value': original['name']})
+    if source['type'] == 'SwitchContainer':
+        assignments = client.call('ak.wwise.core.switchContainer.getAssignments', {'id': source['id']}) or {}
+        for assignment in assignments.get('return', []):
+            if assignment['child'] in copies:
+                client.call('ak.wwise.core.switchContainer.addAssignment',
+                            {'child': copies[assignment['child']],
+                             'stateOrSwitch': assignment['stateOrSwitch']})
+    return new
 
 
 def strip_sounds(client, roots):
@@ -205,6 +217,17 @@ try:
                 raise RuntimeError(f'Destination {destination["path"]} is inside the selection '
                                    f'({obj["path"]}); pick somewhere outside it.')
 
+        creates_work_units = WORK_UNIT_MODE == 'workunit' and any(
+            obj['type'] == 'WorkUnit' or contains_work_unit(client, obj) for obj in selection)
+        if creates_work_units:
+            raise_window(tk)
+            if not askyesno('Duplicate Structure as Template',
+                            'The selection contains Work Units, and WORK_UNIT_MODE is set to copy them as new '
+                            'Work Units (names get an incrementing number).\n\n'
+                            'Wwise clears its undo history when a Work Unit is created, so this duplicate '
+                            "can't be undone. Continue?"):
+                exit(0)
+
         created, made, deep_copies = [], [], []
         undo_begin(client)
         try:
@@ -212,7 +235,10 @@ try:
                 created.append(replicate(client, obj, destination['id'], made, deep_copies))
             removed = strip_sounds(client, deep_copies)
         except Exception:
-            # Revert the whole group so no half-built copy is left behind.
+            if creates_work_units:
+                # Undo can't reach past a Work Unit creation: delete what was built instead.
+                for obj_id in made:  # children of an already deleted object just fail
+                    client.call('ak.wwise.core.object.delete', {'object': obj_id})
             undo_cancel(client)
             raise
         undo_end(client, 'Duplicate Structure as Template')
