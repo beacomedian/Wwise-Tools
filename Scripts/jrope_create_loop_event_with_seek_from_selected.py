@@ -25,6 +25,7 @@ import re
 import tkinter
 from tkinter.messagebox import showinfo, showerror
 from waapi import WaapiClient, CannotConnectToWaapiException
+from jrope_helpers import undo_cancel
 
 tk = tkinter.Tk()
 tk.withdraw()
@@ -289,7 +290,7 @@ try:
             })
 
         except Exception:
-            client.call('ak.wwise.core.undo.cancelGroup', {})
+            undo_cancel(client)
             raise
 
     if created_play_names:

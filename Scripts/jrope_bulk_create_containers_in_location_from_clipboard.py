@@ -27,11 +27,11 @@ import tkinter
 from tkinter.messagebox import showinfo, showerror, askyesno
 from collections import defaultdict
 from waapi import WaapiClient, CannotConnectToWaapiException
-from jrope_helpers import guid_from_path
+from jrope_helpers import guid_from_path, undo_cancel
 
 # Types that can legitimately parent a Blend Container in the Actor-Mixer Hierarchy.
 VALID_PARENT_TYPES = {
-    'WorkUnit', 'Folder', 'ActorMixer',
+    'WorkUnit', 'Folder', 'ActorMixer', 'PropertyContainer',  # Wwise 2025 name
     'BlendContainer', 'RandomSequenceContainer', 'SwitchContainer',
 }
 
@@ -193,14 +193,14 @@ try:
                 except Exception as item_error:
                     failed.append(f'{event["name"]}  ->  {item_error}')
         except Exception:
-            client.call('ak.wwise.core.undo.cancelGroup')
+            undo_cancel(client)
             raise
         else:
             if created:
                 client.call('ak.wwise.core.undo.endGroup',
                             {'displayName': 'Create Blend Containers and Play Actions'})
             else:
-                client.call('ak.wwise.core.undo.cancelGroup')
+                undo_cancel(client)
 
         # --- Report ---------------------------------------------------------
         report = [f'Created {len(created)} Blend Container(s) under '

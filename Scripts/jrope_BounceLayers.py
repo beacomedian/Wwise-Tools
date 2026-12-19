@@ -120,6 +120,7 @@ CONTAINER_TYPES = {
     "RandomSequenceContainer",  # Random AND Sequence share this Wwise type
     "SwitchContainer",
     "ActorMixer",
+    "PropertyContainer",        # Wwise 2025 name for an Actor-Mixer
 }
 
 

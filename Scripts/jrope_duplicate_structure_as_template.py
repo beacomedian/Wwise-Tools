@@ -27,7 +27,7 @@ from tkinter.messagebox import showinfo, showerror
 
 from waapi import WaapiClient, CannotConnectToWaapiException
 from jrope_helpers import (parent_guid_of, raise_window, selected_guids, undo_begin,
-                           undo_cancel, undo_end, undo_last)
+                           undo_cancel, undo_end)
 
 # Objects that only group things. They are rebuilt as Folders rather than copied, because a deep copy
 # of either would drag any nested Work Units along with it.
@@ -212,12 +212,8 @@ try:
                 created.append(replicate(client, obj, destination['id'], made, deep_copies))
             removed = strip_sounds(client, deep_copies)
         except Exception:
-            # cancelGroup does not revert anything, so close the group and undo it to leave no half-built copy.
-            if made:
-                undo_end(client, 'Duplicate Structure as Template (failed)')
-                undo_last(client)
-            else:
-                undo_cancel(client)
+            # Revert the whole group so no half-built copy is left behind.
+            undo_cancel(client)
             raise
         undo_end(client, 'Duplicate Structure as Template')
 

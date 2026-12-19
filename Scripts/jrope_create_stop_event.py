@@ -20,6 +20,7 @@ import re
 import tkinter
 from tkinter.messagebox import showinfo, showerror
 from waapi import WaapiClient, CannotConnectToWaapiException
+from jrope_helpers import undo_cancel
 
 tk = tkinter.Tk()
 tk.withdraw()
@@ -178,7 +179,7 @@ try:
         except Exception:
             # If anything fails mid-loop, cancel the whole undo group
             # so no half-finished work gets left in the project
-            client.call('ak.wwise.core.undo.cancelGroup', {})
+            undo_cancel(client)
             raise   # re-raise so the outer except block can show the error dialog
 
         if created_events:

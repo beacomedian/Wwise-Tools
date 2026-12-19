@@ -22,6 +22,7 @@ if __name__ != '__main__':
 import tkinter
 from tkinter.messagebox import showinfo, showerror, askyesno
 from waapi import WaapiClient, CannotConnectToWaapiException
+from jrope_helpers import undo_cancel
 
 # Object types that can legitimately parent an Event in the Events hierarchy.
 VALID_PARENT_TYPES = {'WorkUnit', 'Folder'}
@@ -179,14 +180,14 @@ try:
                 except Exception as item_error:
                     failed.append(f'{name}  ->  {item_error}')
         except Exception:
-            client.call('ak.wwise.core.undo.cancelGroup')
+            undo_cancel(client)
             raise
         else:
             if created:
                 client.call('ak.wwise.core.undo.endGroup',
                             {'displayName': 'Create Events from Clipboard'})
             else:
-                client.call('ak.wwise.core.undo.cancelGroup')
+                undo_cancel(client)
 
         # --- Report ---------------------------------------------------------
         report = [f'Created {len(created)} event(s) under {parent["name"]}.']

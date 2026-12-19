@@ -32,7 +32,14 @@ def undo_end(client, display_name):
 
 
 def undo_cancel(client):
-    client.call('ak.wwise.core.undo.cancelGroup')
+    '''Close the open undo group and revert everything done inside it.
+
+    Without 'undo': True, cancelGroup only drops the group and leaves the
+    changes in the project (Wwise 2025.1).'''
+    if client.call('ak.wwise.core.undo.cancelGroup', {'undo': True}) is None:
+        # Older Wwise without the 'undo' argument rejects the call (waapi-client
+        # returns None): still close the group, though nothing is reverted.
+        client.call('ak.wwise.core.undo.cancelGroup')
 
 
 def undo_last(client):

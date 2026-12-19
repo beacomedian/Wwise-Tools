@@ -55,6 +55,7 @@ PLATFORM = 'Windows'
 # (e.g. 'MusicSwitchContainer', 'MusicPlaylistContainer') if you ever target them.
 CONTAINER_TYPES = {
     'ActorMixer',
+    'PropertyContainer',    # Wwise 2025 name for an Actor-Mixer
     'BlendContainer',
     'RandomSequenceContainer',
     'SwitchContainer',
