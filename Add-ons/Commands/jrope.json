@@ -122,17 +122,6 @@
       }
     },
     {
-      "id": "jrope.generatesoundbanksfromselectedcontent",
-      "displayName": "Generate Soundbanks from Selected Content",
-      "program": "python",
-      "startMode": "SingleSelectionSingleProcess",
-      "args": "\"${WwiseProjectRoot}/Scripts/jrope_Generate_Soundbanks_for_Selected_Content.py\" ${id}",
-      "redirectOutputs": true,
-      "contextMenu": {
-        "basePath": "JROPE"
-      }
-    },
-    {
       "id": "jrope.bouncelayers.bounce",
       "displayName": "Bounce Layers to Single Layer",
       "program": "python",
